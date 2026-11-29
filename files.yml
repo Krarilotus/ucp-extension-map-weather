@@ -3,3 +3,4 @@ files:
 - src: init.lua
 - src: templates.lua
 - src: locale
+- src: LICENSE

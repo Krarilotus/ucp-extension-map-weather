@@ -4,10 +4,10 @@
 -- plugin supplies with setWeather (format: README.md). Without a plugin weather the module
 -- patches nothing.
 --
---   * The particles are drawn in renderDisplayElements, after its timeGetTime call and before
---     its first display element. The map picture is final there (Smooth Zoom calls the function
---     after enlarging the picture), and the display elements (chat, screen texts), menus and
---     HUD are drawn after it. Particles keep their size at every zoom and never take input.
+--   * The particles are a Map Render layer: drawn on the map picture after the map, below the
+--     overlays drawn after it, the screen texts and chat, the menus and the HUD. They move in
+--     screen pixels and are drawn at the picture's scale, so a zoom module that enlarges the
+--     picture afterwards leaves them at their place and size. They never take input.
 --   * The particles move in real time: they keep falling while the game is paused and do not
 --     follow the game speed. The weather state steps in lua every 100 ms.
 --   * Pressure is the game's own battle music state: battle music on (the state that switches
@@ -19,14 +19,6 @@ local templates = require("templates")
 local M = {}
 
 local AOB = {
-  -- renderDisplayElements: push ecx / push esi / call [timeGetTime] / mov esi,[elements] /
-  -- xor ecx,ecx / cmp esi,ecx / mov [esp+4],eax / je end
-  rde = "51 56 FF 15 ? ? ? ? 8B 35 ? ? ? ? 33 C9 3B F1 89 44 24 04 0F 84",
-  -- renderMap: the map surface, the camera and the surface row size
-  picture = "8B 0D ? ? ? ? 8B 93 80 00 00 00 89 4B 74 03 15 ? ? ? ? 8B 8B 84 00 00 00 03 D2 01 53 74 "
-    .. "03 0D ? ? ? ? 8B 43 74 69 C9 ? ? ? ?",
-  -- the camera and the screen size
-  res = "83 EC 20 A1 ? ? ? ? 8B 15 ? ? ? ? 89 04 24 03 C2 56 8B F1 8B 0D ? ? ? ? 89 44 24 0C A1 ? ? ? ?",
   -- head of handleBattleEndMusicTransition: the game mode and the music state
   music = "A1 ? ? ? ? 56 57 BF 01 00 00 00 3B C7 8B F1 0F 84 ? ? ? ? 83 F8 06 0F 84 ? ? ? ? 83 3D ? ? ? ? 05",
   -- head of the function that starts the battle music: the music fields it sets
@@ -36,11 +28,12 @@ local AOB = {
 
 local OFF = templates.OFF
 local MAX_PARTICLES = 8192
+-- the map surface: 4056 pixels per row, at least 2076 rows
+local SURF_W, SURF_ROWS = 4056, 2076
 local MAX_STATES = 16
 -- music state: +0x00 = 5 while battle music plays, +0x10 = 1 for a large army, +0x18 = 1 once
 -- the battle music ends
 local MUSIC_BATTLE, MUSIC_LEVEL, MUSIC_ENDING = 0x00, 0x10, 0x18
-local GAMEMODE_EDITOR = 1
 
 ---------------------------------------------------------------------------------------
 -- helpers
@@ -56,30 +49,9 @@ end
 
 local function u32(address) return core.readInteger(address) & 0xFFFFFFFF end
 
-local function s32(address)
-  local v = u32(address)
-  if v >= 0x80000000 then v = v - 0x100000000 end
-  return v
-end
-
 local function w32(address, value) core.writeInteger(address, math.floor(value) & 0xFFFFFFFF) end
 
 local function fix(v) return math.floor(v * 65536 + 0.5) end
-
--- core.allocateAssembly writes every value as a constant line in front of the script; only the
--- values a script uses go in, and none may be negative.
-local function assemble(script, values, what)
-  local used = {}
-  for name, value in pairs(values) do
-    if script:find("%f[%w_]" .. name .. "%f[^%w_]") then
-      if type(value) ~= "number" or value < 0 or value > 0xFFFFFFFF or value ~= math.floor(value) then
-        fail(string.format("%s: value %s = %s cannot go into the assembly", what, name, tostring(value)))
-      end
-      used[name] = value
-    end
-  end
-  return core.allocateAssembly(script, used)
-end
 
 ---------------------------------------------------------------------------------------
 -- the weather spec
@@ -167,9 +139,10 @@ local function readSpec(spec)
     else
       knownLayer(l, path)
       local lo, hi = range(l, "speed", 0, 20, 1, path .. ".speed")
+      local sizeLo, sizeHi = range(l, "size", 1, templates.MASK_MAX, 1, path .. ".size")
       out.layers[#out.layers + 1] = {
         share = num(l, "share", 0, 1000, 1, path .. ".share"),
-        size = num(l, "size", 0.5, templates.MAX_SIZE, 1, path .. ".size"),
+        sizeLo = sizeLo, sizeHi = sizeHi,
         speedLo = lo, speedHi = hi,
         alpha = num(l, "alpha", 0, 1, 1, path .. ".alpha"),
         sway = num(l, "sway", 0, 16, 0, path .. ".sway"),
@@ -264,8 +237,10 @@ end
 
 local W                 -- the weather (readSpec)
 local A = {}            -- game addresses
+local V                 -- the map picture's binding (Map Render)
 local D                 -- data block
 local PARTS
+local masksBuilt = false
 local rng = 0x2545F491
 
 -- lua's own xorshift, so the game's random numbers are never touched
@@ -355,13 +330,10 @@ local function pressureState()
   return W.battle
 end
 
-local function mapArea()
-  local w, h = s32(A.resx), s32(A.resy)
-  if s32(A.hudflag) ~= 2 then h = h - 128 end
-  return w, h
-end
+local buildMasks
 
 local function step()
+  if not masksBuilt then buildMasks() end
   local t = u32(D + OFF.NOW) / 1000
   if S.last == nil or t - S.last > 5 or t < S.last then restart(t) end
   S.last = t
@@ -394,7 +366,7 @@ local function step()
   local dir = S.windFrom + (S.windTo - S.windFrom) * smooth((t - S.windStart) / W.windEase)
 
   local c = current(t)
-  local w, h = mapArea()
+  local w, h = V.mapArea()
   local count = 0
   if w > 0 and h > 0 then count = math.min(W.max, math.floor(w * h / W.per)) end
   local active = math.floor(c.density * count + 0.5)
@@ -428,31 +400,31 @@ local function spread555(r, g, b)
   return (p | (p << 16)) & 0x03E07C1F
 end
 
--- A soft ellipse, d pixels wide and d * stretch high: 4 x 4 samples per pixel, full inside
--- (1 - soft) of the radius, fading to nothing at the edge. Alpha 0..32.
-local function makeMask(d, layer)
-  local w = d
-  local h = math.max(1, math.floor(d * layer.stretch + 0.5))
-  local rx, ry = w / 2, h / 2
+-- A soft ellipse `size` pixels wide and size x stretch high in a box of whole pixels: 4 x 4
+-- samples per pixel, full inside (1 - soft) of the radius, fading to nothing at the edge.
+-- Coverage 0..32.
+local function makeMask(size, soft, stretch)
+  local w = math.ceil(size)
+  local h = math.max(1, math.ceil(size * stretch))
+  local rx, ry = size / 2, size * stretch / 2
+  local cx, cy = w / 2, h / 2
   local bytes = {}
   for y = 0, h - 1 do
     for x = 0, w - 1 do
       local sum = 0
       for sy = 0, 3 do
         for sx = 0, 3 do
-          local dx = (x + (sx + 0.5) / 4 - rx) / rx
-          local dy = (y + (sy + 0.5) / 4 - ry) / ry
+          local dx = (x + (sx + 0.5) / 4 - cx) / rx
+          local dy = (y + (sy + 0.5) / 4 - cy) / ry
           local r = math.sqrt(dx * dx + dy * dy)
-          local v
-          if layer.soft <= 0 then
-            v = (r <= 1) and 1 or 0
+          if soft <= 0 then
+            if r <= 1 then sum = sum + 1 end
           else
-            v = math.max(0, math.min(1, (1 - r) / layer.soft))
+            sum = sum + math.max(0, math.min(1, (1 - r) / soft))
           end
-          sum = sum + v
         end
       end
-      bytes[#bytes + 1] = math.floor(32 * layer.alpha * sum / 16 + 0.5)
+      bytes[#bytes + 1] = math.floor(32 * sum / 16 + 0.5)
     end
   end
   local m = core.allocate(8 + #bytes, true)
@@ -462,35 +434,33 @@ local function makeMask(d, layer)
   return m
 end
 
+-- The mask tables, one per shape, made on the first step in a game rather than at startup.
+buildMasks = function()
+  local tables = {}
+  for i, l in ipairs(W.layers) do
+    local key = l.soft .. "/" .. l.stretch
+    if not tables[key] then
+      local t = core.allocate(4 * templates.MASK_STEPS, true)
+      for k = 0, templates.MASK_STEPS - 1 do w32(t + 4 * k, makeMask(1 + k / 4, l.soft, l.stretch)) end
+      tables[key] = t
+    end
+    w32(D + OFF.LAYERS + (i - 1) * templates.LAYER_SIZE + 28, tables[key])
+  end
+  masksBuilt = true
+end
+
 local function install()
   -- find everything first; nothing is patched before all of it was found
-  local rde = scan("rde")
-  local picture = scan("picture")
-  local res = scan("res")
+  local render = modules["map-render"]
+  V = render:binding()
   local music = scan("music")
   local battle = scan("battle")
-
-  A.camx = u32(res + 4)
-  A.resx = u32(res + 10)
-  A.camy = u32(res + 24)
-  A.resy = u32(res + 33)
-  A.surfptr = u32(picture + 2)
-  A.pitch = u32(picture + 43)
-  A.hudflag = A.resx + 0x98           -- window struct +0xD0 (2 = no menu bar), resX is +0x38
-  A.colormode = A.resx + 0x1C         -- window struct +0x54 (0x565 or 0x555)
   A.gamemode = u32(music + 1)
   A.music = u32(music + 33)
-
-  -- the pieces have to agree with each other
-  if A.camy ~= A.camx + 4 or A.resy ~= A.resx + 4 then fail("the camera or screen size is not where expected") end
-  if A.surfptr ~= A.resx + 0xA0 then fail("the window struct does not line up") end
-  if A.pitch ~= 0x1FB0 then fail("the map surface has an unknown row size") end
   if u32(battle + 2) ~= A.music or u32(battle + 42) ~= A.music + MUSIC_BATTLE
     or u32(battle + 52) ~= A.music + MUSIC_ENDING or u32(battle + 58) ~= A.music + MUSIC_LEVEL then
     fail("the battle music fields are not where expected")
   end
-  local rdeBack = rde + 0x1C
-  local rdeEmpty = (rdeBack + s32(rde + 0x18)) & 0xFFFFFFFF
 
   -- memory
   D = core.allocate(templates.DATA_SIZE, true)
@@ -516,32 +486,28 @@ local function install()
     w32(L + 12, math.floor(l.sway + 0.5))
     w32(L + 16, math.floor(65536 / (l.swayTime * 1000) + 0.5))
     w32(L + 20, fix(l.wind))
-    w32(L + 24, fix(l.size))
-    for d = 1, templates.MAX_SIZE do w32(L + 28 + 4 * (d - 1), makeMask(d, l)) end
+    w32(L + 24, math.floor(l.alpha * 1024 + 0.5))
+    w32(L + 32, fix(l.sizeLo))
+    w32(L + 36, fix(l.sizeHi - l.sizeLo))
   end
 
   local pad = core.allocateCode({ 0x90, 0x90, 0x90, 0x90, 0x90, 0xC3 })
   local values = {
-    GAMEMODE = A.gamemode, RESX = A.resx, RESY = A.resy, HUDFLAG = A.hudflag,
-    SURFPTR = A.surfptr, CAMX = A.camx, CAMY = A.camy, COLORMODE = A.colormode, PITCH = A.pitch,
+    GAMEMODE = A.gamemode, TIMEGET = V.timeGetTime, RESX = V.resX, RESY = V.resY,
+    HUDFLAG = V.menuBar, SURFPTR = V.surface, CAMX = V.camX, CAMY = V.camY,
+    COLORMODE = V.colorMode, PITCH = V.pitch, SCALE = V.scale, SURF_W = SURF_W, SURF_ROWS = SURF_ROWS,
     PARTS = PARTS, PARTS_DW = W.max * templates.PART_SIZE // 4, SINE = sine, PAD = pad,
-    LAYER_SIZE = templates.LAYER_SIZE, MAX_SIZE = templates.MAX_SIZE,
-    RDE_BACK = rdeBack, RDE_EMPTY = rdeEmpty,
+    LAYER_SIZE = templates.LAYER_SIZE, MASK_MAX = templates.MASK_MAX, LIFE = templates.LIFE,
   }
   for name, o in pairs(OFF) do values["D_" .. name] = D + o end
-  values.DRAW = assemble(templates.draw, values, "draw")
-  local hook = assemble(templates.hook, values, "hook")
+  local draw = core.allocateAssembly(templates.draw, values)
 
   core.detourCode(function(registers)
     safeStep()
     return registers
   end, pad, 5)
 
-  -- patch: jmp hook over `mov [esp+4], eax / je end` (10 bytes)
-  local site = rde + 0x12
-  local rel = (hook - (site + 5)) & 0xFFFFFFFF
-  core.writeCode(site, { 0xE9, rel & 0xFF, (rel >> 8) & 0xFF, (rel >> 16) & 0xFF, (rel >> 24) & 0xFF,
-    0x90, 0x90, 0x90, 0x90, 0x90 })
+  render:addLayer(draw)
   w32(D + OFF.ON, 1)
 end
 

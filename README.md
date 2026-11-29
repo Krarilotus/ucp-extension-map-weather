@@ -6,10 +6,11 @@ sends one with `setWeather`. Without a plugin weather it patches nothing.
 
 ## How it looks in the game
 
-- The particles are drawn on the map picture, after the map and before the screen texts and
-  chat. Menus and the HUD come after them, and they never take input.
-- With Smooth Zoom they are drawn after the zoomed picture is enlarged, so they keep their size at
-  every zoom.
+- The particles are a Map Render (`map-render`) layer:
+  drawn on the map picture after the map and below everything drawn after it (grid overlays,
+  screen texts and chat, menus, HUD). They never take input.
+- They move in screen pixels and are drawn at the map picture's scale, so with Smooth Zoom they
+  keep their place and about their size at every zoom; the enlargement softens them.
 - They move in real time. They keep falling while the game is paused and do not follow the game
   speed.
 - The map editor gets no weather.
@@ -38,7 +39,7 @@ value between the two; a single number works too.
     max = 3000,                    -- at most this many particles (1..8192)
     layers = {                     -- 1 to 4 depth layers
       { share = 60,                -- how often a particle is in this layer (relative)
-        size = 1,                  -- width in pixels (0.5..8); fractions mix two sizes
+        size = { 1, 1.5 },         -- width in pixels (1..16), a random one per particle
         stretch = 1,               -- height = width x stretch (1..4)
         soft = 0,                  -- 0 = hard edge, 1 = fades from the middle (0..1)
         alpha = 0.7,               -- opacity (0..1)
@@ -72,30 +73,24 @@ value between the two; a single number works too.
 ```
 
 - The shown state is the stronger one of the drifting state and the pressure state.
-- A cross-fade changes density, speed, size and wind together. Particles that are already
-  falling finish their fall, so the count never jumps.
+- A cross-fade changes density, speed, size and wind together. Particles above the new count
+  fade out over about a second, new ones fade in, and every particle follows the size change.
 - Density depends on the map area, so all resolutions look alike.
 - Particle shapes are drawn from these numbers when the weather is set. No image files are used.
 
 ## Game sites
 
-Every site is found with `core.AOBScan` and matches once in both 1.41 executables
-(Crusader `Stronghold Crusader.exe`, Extreme `Stronghold_Crusader_Extreme.exe`). If one is missing
-or its parts do not agree, the weather stays off with one ERROR.
+The map picture comes from Map Render. Map Weather finds two more sites with `core.AOBScan`; each
+matches once in both 1.41 executables (Crusader `Stronghold Crusader.exe`, Extreme
+`Stronghold_Crusader_Extreme.exe`). If one is missing or the fields do not agree, the weather
+stays off with one ERROR.
 
 | Name | Where | Use |
 |---|---|---|
-| `rde` | `renderDisplayElements`, after its `timeGetTime` call (Crusader 0x4AF700, Extreme 0x4AF870) | Patched: a jump over `mov [esp+4], eax / je` at +0x12 (10 bytes, both re-run in the hook). |
-| `picture` | `renderMap`, the marker pixel under the mouse | Read: the map surface pointer and its row size (0x1FB0). |
-| `res` | the camera and screen size reader | Read: camera x/y, screen width/height; the menu-bar flag and colour mode are fields of the same struct. |
-| `music` | head of `handleBattleEndMusicTransition` | Read: the game mode and the music state. |
-| `battle` | head of the function that starts the battle music | Checks the music fields: +0x00 = 5 battle music, +0x10 = 1 large army, +0x18 = 1 ending. |
+| `music` | head of `handleBattleEndMusicTransition` (Crusader 0x47AF50, Extreme 0x47B120) | Read: the game mode and the music state. |
+| `battle` | head of the function that starts the battle music (0x47AB10, 0x47ACE0) | Checks the music fields: +0x00 = 5 battle music, +0x10 = 1 large army, +0x18 = 1 ending. |
 
 ## Other modules
 
-- Smooth Zoom scans `renderDisplayElements` from its first byte to +0x11; this module patches
-  +0x12 to +0x1B, so both find their code in either load order.
-- Smooth Zoom, Map Editor Improvements and Resource Grid Overlay hook the frame code in WinMain,
-  not this function.
 - The layer only draws. It writes no game state and has its own random numbers, so games,
   multiplayer and replays stay in sync.
