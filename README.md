@@ -9,8 +9,13 @@ sends one with `setWeather`. Without a plugin weather it patches nothing.
 - The particles are a Map Render (`map-render`) layer:
   drawn on the map picture after the map and below everything drawn after it (grid overlays,
   screen texts and chat, menus, HUD). They never take input.
-- They are part of the map picture: when Smooth Zoom enlarges it they are enlarged with the world
-  (fewer, bigger particles); when it shrinks it they keep their screen size.
+- They are part of the map picture and follow Map Render's `zoom`: zoomed in, the world is
+  bigger and so are the particles, and fewer of them fall; at 100 % and zoomed out they keep their
+  screen size and number. They are drawn in the picture's pixels, so where Smooth Zoom enlarges a
+  half-size picture (below 100 %) a particle is at least one picture pixel, like every map detail,
+  and its brightest pixel is never fainter than at 100 %.
+- Where Smooth Zoom shrinks the picture by taking pixels, each particle pixel covers every picture
+  pixel its screen pixel can be taken from, so the particle looks as at 100 %.
 - They move in real time. They keep falling while the game is paused and do not follow the game
   speed.
 - The map editor gets no weather.

@@ -369,10 +369,10 @@ local function step()
   local w, h = V.mapArea()
   local count = 0
   if w > 0 and h > 0 then count = math.min(W.max, math.floor(w * h / W.per)) end
-  -- an enlarged picture shows less of the world: fewer, bigger particles
-  local scale = u32(V.scale) / 65536
-  if scale > 1 then scale = 1 end
-  local active = math.floor(c.density * count * scale * scale + 0.5)
+  -- an enlarged world shows less of it: fewer, bigger particles
+  local zoom = u32(V.zoom) / 65536
+  if zoom < 1 then zoom = 1 end
+  local active = math.floor(c.density * count / (zoom * zoom) + 0.5)
   w32(D + OFF.AEND, PARTS + active * templates.PART_SIZE)
   w32(D + OFF.CEND, PARTS + count * templates.PART_SIZE)
   w32(D + OFF.SPEED, fix(c.speed))
@@ -430,10 +430,17 @@ local function makeMask(size, soft, stretch)
       bytes[#bytes + 1] = math.floor(32 * sum / 16 + 0.5)
     end
   end
-  local m = core.allocate(8 + #bytes, true)
+  local peak, at = 0, 1
+  for i, b in ipairs(bytes) do
+    if b > peak then peak, at = b, i end
+  end
+  local m = core.allocate(20 + #bytes, true)
   w32(m, w)
   w32(m + 4, h)
-  core.writeBytes(m + 8, bytes)
+  w32(m + 8, peak)
+  w32(m + 12, (at - 1) % w)
+  w32(m + 16, (at - 1) // w)
+  core.writeBytes(m + 20, bytes)
   return m
 end
 
@@ -494,12 +501,20 @@ local function install()
   end
 
   local pad = core.allocateCode({ 0x90, 0x90, 0x90, 0x90, 0x90, 0xC3 })
+  -- one fully covered pixel (the core of a particle drawn smaller than at 100 %)
+  local corePixel = core.allocate(21, true)
+  w32(corePixel, 1)
+  w32(corePixel + 4, 1)
+  w32(corePixel + 8, 32)
+  core.writeBytes(corePixel + 20, { 32 })
   local values = {
     GAMEMODE = A.gamemode, TIMEGET = V.timeGetTime, RESX = V.resX, RESY = V.resY,
     HUDFLAG = V.menuBar, SURFPTR = V.surface, CAMX = V.camX, CAMY = V.camY,
-    COLORMODE = V.colorMode, PITCH = V.pitch, SCALE = V.scale, SURF_W = SURF_W, SURF_ROWS = SURF_ROWS,
+    COLORMODE = V.colorMode, PITCH = V.pitch, SCALE = V.scale, ZOOM = V.zoom, SMOOTH = V.smooth,
+    SURF_W = SURF_W, SURF_ROWS = SURF_ROWS,
     PARTS = PARTS, PARTS_DW = W.max * templates.PART_SIZE // 4, SINE = sine, PAD = pad,
     LAYER_SIZE = templates.LAYER_SIZE, MASK_MAX = templates.MASK_MAX, LIFE = templates.LIFE,
+    CORE = corePixel,
   }
   for name, o in pairs(OFF) do values["D_" .. name] = D + o end
   local draw = core.allocateAssembly(templates.draw, values)
