@@ -31,97 +31,106 @@ T.MASK_MAX = 16
 -- a particle fades in or out over 1024 ms
 T.LIFE = 1024
 
--- Runs as a Map Render layer, on the map picture before the overlays and screen texts. Steps
--- lua every 100 ms and moves the particles in screen pixels. Their size follows the world on the
--- screen where it is enlarged (Map Render's zoom above 1) and keeps its screen size elsewhere. They
--- are drawn on the map picture at their place times its scale (map picture pixels per screen
--- pixel). Where the picture is shrunk by taking one pixel per screen pixel, each mask pixel covers
--- every picture pixel its screen pixel can be taken from, so the screen shows the mask as drawn.
-T.draw = [[
+-- The layer is six scripts, each assembled on its own with only the values it uses: FASM gets a
+-- fixed 64 KB for source, names and output, and every name takes some of it.
+
+-- The layer routine: runs on the map picture before the overlays and screen texts. Steps lua
+-- every 100 ms, checks the screen, then goes on to T.view.
+T.frame = [[
   cmp dword [D_ON], 0
-  je wx_ret
+  je fr_ret
   cmp dword [GAMEMODE], 1
-  je wx_ret
+  je fr_ret
   call dword [TIMEGET]
   mov [D_TIME], eax
   mov ecx, eax
   sub ecx, [D_NOW]
   mov [D_NOW], eax
   cmp ecx, 100
-  jbe wx_dtok
+  jbe fr_dtok
   mov ecx, 100
-wx_dtok:
+fr_dtok:
   mov [D_DT], ecx
   cmp dword [D_NEXT], 0
-  je wx_step
+  je fr_step
   mov edx, eax
   sub edx, [D_NEXT]
-  js wx_nostep
-wx_step:
+  js fr_nostep
+fr_step:
   add eax, 100
   or eax, 1
   mov [D_NEXT], eax
   call PAD
-wx_nostep:
+fr_nostep:
   cmp dword [D_ON], 0
-  je wx_ret
+  je fr_ret
   cmp dword [D_RESET], 0
-  je wx_noreset
+  je fr_noreset
   mov edi, PARTS
   mov ecx, PARTS_DW
   xor eax, eax
   cld
   rep stosd
   mov [D_RESET], eax
-wx_noreset:
+fr_noreset:
   mov ebp, [RESX]
   mov ebx, [RESY]
   cmp dword [HUDFLAG], 2
-  je wx_full
+  je fr_full
   sub ebx, 0x80
-wx_full:
+fr_full:
   cmp ebp, 1
-  jl wx_ret
+  jl fr_ret
   cmp ebp, SURF_W
-  jg wx_ret
+  jg fr_ret
   cmp ebx, 1
-  jl wx_ret
+  jl fr_ret
   cmp ebx, SURF_ROWS
-  jg wx_ret
+  jg fr_ret
   mov [D_W], ebp
   mov [D_H], ebx
+  jmp VIEW
+fr_ret:
+  ret
+]]
+
+-- The picture's scale and the drawing factors for this frame, then T.particles. Particles are
+-- drawn on the map picture at their place times its scale (map picture pixels per screen
+-- pixel). Where the picture is shrunk by taking one pixel per screen pixel, each mask pixel covers
+-- every picture pixel its screen pixel can be taken from, so the screen shows the mask as drawn.
+T.view = [[
   mov ecx, [SCALE]
   cmp ecx, 0x400
-  jb wx_ret
+  jb vw_ret
   cmp ecx, 0x40000
-  ja wx_ret
+  ja vw_ret
   ; width factor (16.16): the world's enlargement (zoom, at least 1) times the scale
   mov eax, [ZOOM]
   cmp eax, 0x10000
-  jae wx_zlo
+  jae vw_zlo
   mov eax, 0x10000
-wx_zlo:
+vw_zlo:
   cmp eax, 0x100000
-  ja wx_ret
+  ja vw_ret
   mov dword [D_CELL], 0x10000
   mov dword [D_ADD], 0
   mov [D_PLACE], ecx
   cmp ecx, 0x10000
-  jbe wx_fac
+  jbe vw_fac
   cmp dword [SMOOTH], 0
-  je wx_cells
+  je vw_cells
   ; shrunk and blended: one scale step wider
   mov [D_ADD], ecx
-  jmp wx_fac
-wx_cells:
+  jmp vw_fac
+vw_cells:
   ; shrunk by taking pixels: the mask stays in screen pixels, one cell per screen pixel
   mov [D_CELL], ecx
   mov dword [D_PLACE], 0x10000
   mov [D_FAC], eax
-  jmp wx_facok
-wx_fac:
+  jmp vw_facok
+vw_fac:
   cmp eax, 0x10000
-  je wx_fac1
+  je vw_fac1
   ; zoom and scale are rounded separately; their product is snapped to 1/1024 (Smooth Zoom's
   ; views give exactly 1 or 1/2)
   mul ecx
@@ -129,21 +138,21 @@ wx_fac:
   add eax, 32
   and eax, 0xFFFFFFC0
   mov [D_FAC], eax
-  jmp wx_facok
-wx_fac1:
+  jmp vw_facok
+vw_fac1:
   mov [D_FAC], ecx
-wx_facok:
+vw_facok:
   mov eax, ebp
   imul eax, ecx
   shr eax, 16
   mov edx, SURF_W
   sub edx, [CAMX]
   cmp eax, edx
-  jle wx_pwok
+  jle vw_pwok
   mov eax, edx
-wx_pwok:
+vw_pwok:
   test eax, eax
-  jle wx_ret
+  jle vw_ret
   mov [D_PW], eax
   mov eax, ebx
   imul eax, ecx
@@ -151,15 +160,15 @@ wx_pwok:
   mov edx, SURF_ROWS
   sub edx, [CAMY]
   cmp eax, edx
-  jle wx_phok
+  jle vw_phok
   mov eax, edx
-wx_phok:
+vw_phok:
   test eax, eax
-  jle wx_ret
+  jle vw_ret
   mov [D_PH], eax
   mov edi, [SURFPTR]
   test edi, edi
-  jz wx_ret
+  jz vw_ret
   mov eax, [CAMY]
   imul eax, eax, PITCH
   add edi, eax
@@ -171,37 +180,45 @@ wx_phok:
   mov [D_CSPREAD], eax
   mov dword [D_ABIT], 0
   cmp dword [COLORMODE], 0x565
-  je wx_cols
+  je vw_cols
   mov dword [D_MSPREAD], 0x03E07C1F
   mov eax, [D_C555]
   mov [D_CSPREAD], eax
   mov dword [D_ABIT], 0x8000
-wx_cols:
+vw_cols:
+  jmp PARTICLES
+vw_ret:
+  ret
+]]
+
+-- Moves, fades and respawns every particle in screen pixels; T.show draws each.
+T.particles = [[
   mov esi, PARTS
-wx_loop:
+pt_loop:
   cmp esi, [D_CEND]
-  jae wx_ret
+  jae pt_ret
   cmp dword [esi+20], 0
-  jne wx_live
+  jne pt_live
   cmp esi, [D_AEND]
-  jae wx_next
-  call wx_spawn_any
-wx_live:
+  jae pt_next
+  xor ecx, ecx
+  call SPAWN
+pt_live:
   ; slots below the active count fade in, the others fade out and are emptied
   mov eax, [D_DT]
   cmp esi, [D_AEND]
-  jae wx_out
+  jae pt_out
   add eax, [esi+24]
   cmp eax, LIFE
-  jbe wx_life
+  jbe pt_life
   mov eax, LIFE
-  jmp wx_life
-wx_out:
+  jmp pt_life
+pt_out:
   mov ecx, [esi+24]
   sub ecx, eax
-  jle wx_kill
+  jle pt_kill
   mov eax, ecx
-wx_life:
+pt_life:
   mov [esi+24], eax
   mov eax, [esi+8]
   imul eax, [D_DT]
@@ -217,40 +234,52 @@ wx_life:
   mov eax, [esi]
   sar eax, 16
   cmp eax, -16
-  jge wx_xleft
+  jge pt_xleft
   mov eax, [D_W]
   add eax, 32
   shl eax, 16
   add [esi], eax
-  jmp wx_xok
-wx_xleft:
+  jmp pt_xok
+pt_xleft:
   mov ecx, [D_W]
   add ecx, 16
   cmp eax, ecx
-  jl wx_xok
+  jl pt_xok
   mov eax, [D_W]
   add eax, 32
   shl eax, 16
   sub [esi], eax
-wx_xok:
+pt_xok:
   mov eax, [esi+4]
   sar eax, 16
   cmp eax, [D_H]
-  jl wx_show
+  jl pt_show
   cmp esi, [D_AEND]
-  jae wx_kill
-  call wx_spawn_top
-  jmp wx_show
-wx_kill:
+  jae pt_kill
+  mov ecx, 1
+  call SPAWN
+  jmp pt_show
+pt_kill:
   mov dword [esi+20], 0
-  jmp wx_next
-wx_show:
+  jmp pt_next
+pt_show:
+  call SHOW
+pt_next:
+  add esi, 32
+  jmp pt_loop
+pt_ret:
+  ret
+]]
+
+-- Draws the particle in slot esi. Its size follows the world on the screen where it is enlarged
+-- (Map Render's zoom above 1) and keeps its screen size elsewhere.
+T.show = [[
   mov edi, [esi+16]
   ; strength: life x layer alpha (0..1024)
   mov eax, [esi+24]
   imul eax, [edi+24]
   shr eax, 10
-  jz wx_next
+  jz sh_ret
   mov [D_A], eax
   ; width now: particle width x state size x width factor, plus the added step (16.16 cells),
   ; in quarter cells
@@ -262,36 +291,36 @@ wx_show:
   add eax, [D_ADD]
   shr eax, 14
   cmp eax, 4
-  jge wx_szlo
+  jge sh_szlo
   mov eax, 4
-wx_szlo:
+sh_szlo:
   cmp eax, MASK_MAX*4
-  jle wx_szhi
+  jle sh_szhi
   mov eax, MASK_MAX*4
-wx_szhi:
+sh_szhi:
   mov edx, [edi+28]
   mov ebx, [edx+eax*4-16]
   ; smaller than at 100 % and dimmer at its brightest pixel than the 100 % mask: that pixel is
   ; drawn once more at the 100 % weight, so the particle shows wherever it shows at 100 %
   mov dword [D_CA], 0
   cmp dword [D_FAC], 0x10000
-  jae wx_strong
+  jae sh_strong
   push eax
   mov eax, [esi+20]
   mul dword [D_SIZE]
   shrd eax, edx, 16
   shr eax, 14
   cmp eax, 4
-  jge wx_hlo
+  jge sh_hlo
   mov eax, 4
-wx_hlo:
+sh_hlo:
   cmp eax, MASK_MAX*4
-  jle wx_hhi
+  jle sh_hhi
   mov eax, MASK_MAX*4
-wx_hhi:
+sh_hhi:
   pop ecx
   cmp ecx, eax
-  jae wx_strong
+  jae sh_strong
   mov edx, [edi+28]
   mov ebp, [edx+eax*4-16]
   mov ebp, [ebp+8]
@@ -301,7 +330,7 @@ wx_hhi:
   imul eax, [D_A]
   shr eax, 10
   cmp eax, ebp
-  jae wx_strong
+  jae sh_strong
   ; full coverage at this strength blends with the 100 % weight
   shl ebp, 5
   mov [D_CA], ebp
@@ -309,7 +338,7 @@ wx_hhi:
   mov [D_PX], eax
   mov eax, [ebx+16]
   mov [D_PY], eax
-wx_strong:
+sh_strong:
   ; place: screen position with sway, in cells
   mov eax, [D_TIME]
   imul eax, [edi+16]
@@ -331,26 +360,24 @@ wx_strong:
   mov [D_L], ecx
   mov [D_T], edx
   mov edi, ebx
-  call wx_blit
+  call BLIT
   mov eax, [D_CA]
   test eax, eax
-  jz wx_next
+  jz sh_ret
   mov [D_A], eax
   mov ecx, [D_L]
   add ecx, [D_PX]
   mov edx, [D_T]
   add edx, [D_PY]
   mov edi, CORE
-  call wx_blit
-wx_next:
-  add esi, 32
-  jmp wx_loop
-wx_ret:
+  call BLIT
+sh_ret:
   ret
+]]
 
+T.blit = [[
 ; ecx = left, edx = top (cells), edi = mask, [D_A] = strength. Cell n spans the picture pixels
 ; from n x cell up to (n + 1) x cell.
-wx_blit:
   push esi
   lea esi, [edi+20]
   imul ecx, [D_CELL]
@@ -361,9 +388,9 @@ wx_blit:
   mov [D_BCOLS], eax
   mov eax, [edi+4]
   mov [D_BROWS], eax
-wx_row:
+bl_row:
   cmp dword [D_BROWS], 0
-  je wx_bend
+  je bl_bend
   mov edx, [D_BY]
   mov eax, edx
   add eax, [D_CELL]
@@ -371,13 +398,13 @@ wx_row:
   sar edx, 16
   sar eax, 16
   mov [D_BYEND], eax
-wx_prow:
+bl_prow:
   cmp edx, [D_BYEND]
-  jge wx_rownext
+  jge bl_rownext
   cmp edx, 0
-  jl wx_pnext
+  jl bl_pnext
   cmp edx, [D_PH]
-  jge wx_bend
+  jge bl_bend
   mov ebp, edx
   imul ebp, ebp, PITCH
   add ebp, [D_BASE]
@@ -386,30 +413,30 @@ wx_prow:
   mov ebx, [D_BX]
   mov eax, [D_BCOLS]
   mov [D_BK], eax
-wx_col:
+bl_col:
   movzx eax, byte [esi]
   inc esi
   mov ecx, ebx
   add ebx, [D_CELL]
   imul eax, [D_A]
   shr eax, 10
-  jz wx_cnext
+  jz bl_cnext
   ; the cell's columns on the picture
   sar ecx, 16
   mov edx, ebx
   sar edx, 16
   cmp edx, [D_PW]
-  jle wx_xend
+  jle bl_xend
   mov edx, [D_PW]
-wx_xend:
+bl_xend:
   test ecx, ecx
-  jns wx_xbeg
+  jns bl_xbeg
   xor ecx, ecx
-wx_xbeg:
+bl_xbeg:
   cmp ecx, edx
-  jge wx_cnext
+  jge bl_cnext
   mov [D_BXEND], edx
-wx_px:
+bl_px:
   ; ground x (32 - strength) + colour x strength, per spread channel; the 555 top bit stays
   movzx edx, word [ebp+ecx*2]
   mov edi, edx
@@ -436,25 +463,52 @@ wx_px:
   mov [ebp+ecx*2], di
   inc ecx
   cmp ecx, [D_BXEND]
-  jl wx_px
-wx_cnext:
+  jl bl_px
+bl_cnext:
   dec dword [D_BK]
-  jnz wx_col
+  jnz bl_col
   pop esi
   pop edx
-wx_pnext:
+bl_pnext:
   inc edx
-  jmp wx_prow
-wx_rownext:
+  jmp bl_prow
+bl_rownext:
   add esi, [D_BCOLS]
   dec dword [D_BROWS]
-  jmp wx_row
-wx_bend:
+  jmp bl_row
+bl_bend:
   pop esi
   ret
 
+]]
+
+T.spawn = [[
+; ecx = 0: a new particle in slot esi anywhere on the picture, fading in; 1: above the
+; picture, at full strength (changes eax, ecx, edx, edi)
+  push ecx
+  call sp_init
+  pop ecx
+  test ecx, ecx
+  jnz sp_top
+  mov dword [esi+24], 0
+  call sp_rand
+  xor edx, edx
+  div dword [D_H]
+  shl edx, 16
+  mov [esi+4], edx
+  ret
+sp_top:
+  mov dword [esi+24], LIFE
+  call sp_rand
+  and eax, 63
+  add eax, 64
+  neg eax
+  shl eax, 16
+  mov [esi+4], eax
+  ret
+
 ; xorshift32 in eax (changes edx)
-wx_rand:
+sp_rand:
   mov eax, [D_RNG]
   mov edx, eax
   shl edx, 13
@@ -468,57 +522,34 @@ wx_rand:
   mov [D_RNG], eax
   ret
 
-; a new particle in slot esi above the picture, at full strength
-wx_spawn_top:
-  call wx_spawn
-  mov dword [esi+24], LIFE
-  call wx_rand
-  and eax, 63
-  add eax, 64
-  neg eax
-  shl eax, 16
-  mov [esi+4], eax
-  ret
-
-; a new particle in slot esi anywhere on the picture, fading in
-wx_spawn_any:
-  call wx_spawn
-  mov dword [esi+24], 0
-  call wx_rand
-  xor edx, edx
-  div dword [D_H]
-  shl edx, 16
-  mov [esi+4], edx
-  ret
-
 ; layer, x, fall speed, phase and width of a new particle in slot esi (changes eax, ecx, edx, edi)
-wx_spawn:
-  call wx_rand
+sp_init:
+  call sp_rand
   and eax, 0xFFFF
   mov edi, D_LAYERS
   mov ecx, [D_NLAYERS]
-wx_lay:
+sp_lay:
   cmp eax, [edi]
-  jb wx_layok
+  jb sp_layok
   add edi, LAYER_SIZE
   dec ecx
-  jnz wx_lay
+  jnz sp_lay
   sub edi, LAYER_SIZE
-wx_layok:
+sp_layok:
   mov [esi+16], edi
-  call wx_rand
+  call sp_rand
   xor edx, edx
   div dword [D_W]
   shl edx, 16
   mov [esi], edx
-  call wx_rand
+  call sp_rand
   mov [esi+12], eax
   shr eax, 16
   mul dword [edi+8]
   shrd eax, edx, 16
   add eax, [edi+4]
   mov [esi+8], eax
-  call wx_rand
+  call sp_rand
   shr eax, 16
   mul dword [edi+36]
   shrd eax, edx, 16

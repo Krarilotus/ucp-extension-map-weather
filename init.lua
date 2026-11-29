@@ -517,7 +517,20 @@ local function install()
     CORE = corePixel,
   }
   for name, o in pairs(OFF) do values["D_" .. name] = D + o end
-  local draw = core.allocateAssembly(templates.draw, values)
+  -- each script gets only the values it uses (every name takes some of FASM's fixed 64 KB)
+  local function assemble(script)
+    local used = {}
+    for name, value in pairs(values) do
+      if script:find("%f[%w_]" .. name .. "%f[^%w_]") then used[name] = value end
+    end
+    return core.allocateAssembly(script, used)
+  end
+  values.BLIT = assemble(templates.blit)
+  values.SPAWN = assemble(templates.spawn)
+  values.SHOW = assemble(templates.show)
+  values.PARTICLES = assemble(templates.particles)
+  values.VIEW = assemble(templates.view)
+  local draw = assemble(templates.frame)
 
   core.detourCode(function(registers)
     safeStep()
