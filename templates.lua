@@ -210,12 +210,28 @@ wx_show:
   shr eax, 10
   jz wx_next
   mov [D_A], eax
-  ; width now: particle width x state size x scale, in quarter pixels
+  ; width now: particle width x state size x scale (16.16 map picture px)
   mov eax, [esi+20]
   mul dword [D_SIZE]
   shrd eax, edx, 16
   mul dword [D_SCALE]
   shrd eax, edx, 16
+  ; narrower than one map picture pixel: drawn one pixel wide, with the strength cut by the
+  ; area it would cover, so an enlarged picture shows it no bigger or brighter
+  cmp eax, 0x10000
+  jae wx_wide
+  mov ecx, eax
+  mov edx, [D_A]
+  imul edx, ecx
+  shr edx, 16
+  imul edx, ecx
+  shr edx, 16
+  test edx, edx
+  jz wx_next
+  mov [D_A], edx
+  mov eax, ecx
+wx_wide:
+  ; in quarter pixels
   shr eax, 14
   cmp eax, 4
   jge wx_szlo

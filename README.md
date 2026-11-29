@@ -10,7 +10,7 @@ sends one with `setWeather`. Without a plugin weather it patches nothing.
   drawn on the map picture after the map and below everything drawn after it (grid overlays,
   screen texts and chat, menus, HUD). They never take input.
 - They move in screen pixels and are drawn at the map picture's scale, so with Smooth Zoom they
-  keep their place and about their size at every zoom; the enlargement softens them.
+  keep their place, size and strength on the screen at every zoom; the enlargement softens them.
 - They move in real time. They keep falling while the game is paused and do not follow the game
   speed.
 - The map editor gets no weather.

@@ -452,7 +452,6 @@ end
 local function install()
   -- find everything first; nothing is patched before all of it was found
   local render = modules["map-render"]
-  V = render:binding()
   local music = scan("music")
   local battle = scan("battle")
   A.gamemode = u32(music + 1)
@@ -531,6 +530,13 @@ function M:setWeather(spec)
   end
   if #out.layers == 0 or #out.states == 0 then return false end
   W = out
+  -- the map picture's binding; Map Render reports why it is missing
+  local bound, view = pcall(function() return modules["map-render"]:binding() end)
+  if not bound then
+    log(WARNING, "Map Weather is off: Map Render's map picture binding is unavailable")
+    return false
+  end
+  V = view
   local ok, err = pcall(install)
   if not ok then
     log(ERROR, "Map Weather is off: " .. tostring(err))
