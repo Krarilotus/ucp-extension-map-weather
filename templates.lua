@@ -29,9 +29,9 @@ T.MASK_MAX = 16
 T.LIFE = 1024
 
 -- Runs as a Map Render layer, on the map picture before the overlays and screen texts. Steps
--- lua every 100 ms and moves the particles in screen pixels. It draws them on the map picture
--- at its scale (map picture pixels per screen pixel), so they keep their place and size on the
--- screen when a zoom module enlarges or shrinks the picture afterwards.
+-- lua every 100 ms and moves the particles in screen pixels. It draws them on the map picture at
+-- their place times its scale (map picture pixels per screen pixel): an enlarged picture enlarges
+-- them with the world, a shrunk one keeps their screen size.
 T.draw = [[
   cmp dword [D_ON], 0
   je wx_ret
@@ -210,26 +210,18 @@ wx_show:
   shr eax, 10
   jz wx_next
   mov [D_A], eax
-  ; width now: particle width x state size x scale (16.16 map picture px)
+  ; width now: particle width x state size (16.16 map picture px); where the picture is shrunk
+  ; afterwards, times the scale plus one scale step, so every shrunk pixel row and column that
+  ; samples it lands inside its core
   mov eax, [esi+20]
   mul dword [D_SIZE]
   shrd eax, edx, 16
-  mul dword [D_SCALE]
+  mov ecx, [D_SCALE]
+  cmp ecx, 0x10000
+  jbe wx_wide
+  mul ecx
   shrd eax, edx, 16
-  ; narrower than one map picture pixel: drawn one pixel wide, with the strength cut by the
-  ; area it would cover, so an enlarged picture shows it no bigger or brighter
-  cmp eax, 0x10000
-  jae wx_wide
-  mov ecx, eax
-  mov edx, [D_A]
-  imul edx, ecx
-  shr edx, 16
-  imul edx, ecx
-  shr edx, 16
-  test edx, edx
-  jz wx_next
-  mov [D_A], edx
-  mov eax, ecx
+  add eax, ecx
 wx_wide:
   ; in quarter pixels
   shr eax, 14

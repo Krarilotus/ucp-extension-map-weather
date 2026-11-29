@@ -5,9 +5,9 @@
 -- patches nothing.
 --
 --   * The particles are a Map Render layer: drawn on the map picture after the map, below the
---     overlays drawn after it, the screen texts and chat, the menus and the HUD. They move in
---     screen pixels and are drawn at the picture's scale, so a zoom module that enlarges the
---     picture afterwards leaves them at their place and size. They never take input.
+--     overlays drawn after it, the screen texts and chat, the menus and the HUD. They never take
+--     input. When a zoom module enlarges the picture, they are enlarged with the world (fewer,
+--     bigger particles); when it shrinks the picture, they keep their screen size.
 --   * The particles move in real time: they keep falling while the game is paused and do not
 --     follow the game speed. The weather state steps in lua every 100 ms.
 --   * Pressure is the game's own battle music state: battle music on (the state that switches
@@ -369,7 +369,10 @@ local function step()
   local w, h = V.mapArea()
   local count = 0
   if w > 0 and h > 0 then count = math.min(W.max, math.floor(w * h / W.per)) end
-  local active = math.floor(c.density * count + 0.5)
+  -- an enlarged picture shows less of the world: fewer, bigger particles
+  local scale = u32(V.scale) / 65536
+  if scale > 1 then scale = 1 end
+  local active = math.floor(c.density * count * scale * scale + 0.5)
   w32(D + OFF.AEND, PARTS + active * templates.PART_SIZE)
   w32(D + OFF.CEND, PARTS + count * templates.PART_SIZE)
   w32(D + OFF.SPEED, fix(c.speed))
