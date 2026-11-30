@@ -336,6 +336,7 @@ local function restart(t)
 end
 
 local function pressureState()
+  if not A.music then return nil end
   if u32(A.music + MUSIC_BATTLE) ~= 5 or u32(A.music + MUSIC_ENDING) ~= 0 then return nil end
   if u32(A.music + MUSIC_LEVEL) == 1 then return W.large end
   return W.battle
@@ -486,16 +487,25 @@ buildMasks = function()
   masksBuilt = true
 end
 
+-- The battle music state, bound only for a weather with pressure states.
+local function bindPressure(music)
+  local battle = scan("battle")
+  local state = u32(music + 33)
+  if u32(battle + 2) ~= state or u32(battle + 42) ~= state + MUSIC_BATTLE
+    or u32(battle + 52) ~= state + MUSIC_ENDING or u32(battle + 58) ~= state + MUSIC_LEVEL then
+    fail("the battle music fields are not where expected")
+  end
+  A.music = state
+end
+
 local function install()
   -- find everything first; nothing is patched before all of it was found
   local render = modules["map-render"]
   local music = scan("music")
-  local battle = scan("battle")
   A.gamemode = u32(music + 1)
-  A.music = u32(music + 33)
-  if u32(battle + 2) ~= A.music or u32(battle + 42) ~= A.music + MUSIC_BATTLE
-    or u32(battle + 52) ~= A.music + MUSIC_ENDING or u32(battle + 58) ~= A.music + MUSIC_LEVEL then
-    fail("the battle music fields are not where expected")
+  if W.battle or W.large then
+    local ok, err = pcall(bindPressure, music)
+    if not ok then log(ERROR, "Map Weather: battle pressure is off: " .. tostring(err)) end
   end
 
   -- memory

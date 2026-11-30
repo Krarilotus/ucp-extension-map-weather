@@ -95,8 +95,9 @@ value between the two; a single number works too.
 
 The map picture comes from Map Render. Map Weather finds two more sites with `core.AOBScan`; each
 matches once in both 1.41 executables (Crusader `Stronghold Crusader.exe`, Extreme
-`Stronghold_Crusader_Extreme.exe`). If one is missing or the fields do not agree, the weather
-stays off with one ERROR.
+`Stronghold_Crusader_Extreme.exe`). If `music` is missing, the weather stays off with one ERROR.
+`battle` is scanned only for a weather with `pressure.battle` or `pressure.large`; if it is
+missing or the fields do not agree, pressure stays off with one ERROR and the weather runs without it.
 
 | Name | Where | Use |
 |---|---|---|
