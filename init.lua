@@ -8,15 +8,17 @@
 --     overlays drawn after it, the screen texts and chat, the menus and the HUD. They never take
 --     input. When a zoom module enlarges the picture, they are enlarged with the world (fewer,
 --     bigger particles); when it shrinks the picture, they keep their screen size.
---   * The particles move in real time: they keep falling while the game is paused and do not
---     follow the game speed. The weather state steps in lua every 100 ms.
+--   * The particles move at (game speed / 50) ^ 0.43 times real time, 0.3 to 3: normal at 50,
+--     half at 10, double at 250. They keep falling at that speed while the game is paused. The
+--     weather state steps in lua every 100 ms and its dwell, fade and linger times are real time.
 --   * The particles stay with the map when the view scrolls. Density and wind vary slightly with
 --     the view's place on the map (`variation`).
 --   * Gusts and the speeds of the eddy field drift slowly between random values of the module's
 --     own random numbers, so the motion does not repeat. Without storm motion in the weather, the
 --     particle code is assembled without it.
---   * Pressure is the number of enemy lords whose attack has reached the local player: their AI
---     attack phase is 3 (entered with the AI's taunt to the player it attacks) to 7.
+--   * Pressure is the number of enemy lords attacking the local player, from the moment their
+--     army sets out (AI attack phase 3) until it turns back (phase 7 and later). It tilts the
+--     drift between states towards stronger ones; it never forces a state.
 --   * The map editor gets no weather.
 
 local templates = require("templates")
@@ -28,6 +30,8 @@ local AOB = {
   music = "A1 ? ? ? ? 56 57 BF 01 00 00 00 3B C7 8B F1 0F 84 ? ? ? ? 83 F8 06 0F 84 ? ? ? ? 83 3D ? ? ? ? 05",
   -- the AI's taunt to the player it attacks: the players' data (+0x2300 at +30, +0x2BD8 at +70)
   -- and the local player (+45)
+  -- the scroll speed's game speed scaling: the game speed (+9)
+  speed = "8B 35 ? ? ? ? 57 8B 3D ? ? ? ? 3B F7 7D 1D 85 F6 74 19 8B C7 2B C6 99 2B C2 53 8B D8 8B C7 0F AF C1 D1 FB 03 DE",
   attacks = "56 8B 74 24 08 56 B9 ? ? ? ? E8 ? ? ? ? 85 C0 74 58 8B C6 69 C0 F4 39 00 00 8B 88 ? ? ? ? 53 "
     .. "8B 1C B5 ? ? ? ? 57 8B 3D ? ? ? ? 33 D2 83 E9 01 3B 1C BD ? ? ? ? 75 05 BA 17 00 00 00 39 B8 ? ? ? ?",
 }
@@ -234,12 +238,12 @@ local function readSpec(spec)
 
   out.start = stateRef(spec.start, "start") or out.states[1]
   local pr = tab(spec, "pressure", "pressure", true) or {}
-  known({ attacks = true, linger = true, after = true })(pr, "pressure")
+  known({ attacks = true, linger = true })(pr, "pressure")
   out.attacks = {}
-  for i, name in ipairs(tab(pr, "attacks", "pressure.attacks", true) or {}) do
-    out.attacks[#out.attacks + 1] = stateRef(name, "pressure.attacks[" .. i .. "]")
+  local attacks = tab(pr, "attacks", "pressure.attacks", true) or {}
+  for i = 1, #attacks do
+    out.attacks[i] = num(attacks, i, 1, 100, 1, "pressure.attacks[" .. i .. "]")
   end
-  out.after = stateRef(pr.after, "pressure.after")
   out.lingerLo, out.lingerHi = range(pr, "linger", 0, 3600, 0, "pressure.linger")
   out.windChangeLo, out.windChangeHi = range(spec, "windChange", 1, 3600, 30, "windChange")
   out.windEase = num(spec, "windEase", 0.1, 60, 3, "windEase")
@@ -356,19 +360,29 @@ local function show(st, t)
   S.shown = st
 end
 
+-- The bias stretches the dwell of the strongest state by bias and shrinks the calmest one's by
+-- 1 / bias, the states between on a sliding scale.
+local function dwellFactor(st)
+  if #W.states < 2 then return 1 end
+  return S.bias ^ ((st.order - 1) / (#W.states - 1) * 2 - 1)
+end
+
 local function enterCalm(st, t)
   S.calm = st
-  S.calmEnd = t + between(st.dwellLo, st.dwellHi)
+  S.calmFactor = dwellFactor(st)
+  S.calmEnd = t + between(st.dwellLo, st.dwellHi) * S.calmFactor
   S.entered[st] = t
 end
 
+-- Each next state's weight is multiplied by bias ^ (how many states stronger it is).
 local function pickNext(st, t)
   local total, choices = 0, {}
   for _, n in ipairs(st.next) do
     local last = S.entered[n.state]
     if n.state.cooldown <= 0 or last == nil or t - last >= n.state.cooldown then
-      choices[#choices + 1] = n
-      total = total + n.weight
+      local weight = n.weight * S.bias ^ (n.state.order - st.order)
+      choices[#choices + 1] = { state = n.state, weight = weight }
+      total = total + weight
     end
   end
   if total <= 0 then return st end
@@ -387,17 +401,18 @@ local function restart(t)
     turbulence = 0, lift = 0 }
   S.to = S.from
   S.fadeStart, S.fadeTime = t, 0
-  S.pressure, S.pressureEnd = nil, nil
+  S.bias, S.biasEnd = 1, nil
   S.windFrom, S.windTo, S.windStart, S.windNext = 0, 0, t, t
-  S.waves, S.waveLast = { 0, 0, 0 }, t
+  S.waves, S.clock, S.waveLast = { 0, 0, 0 }, 0, 0
   enterCalm(W.start, t)
   show(W.start, t)
   w32(D + OFF.RESET, 1)
 end
 
--- The state for the number of AI lords whose attack has reached the local player.
-local function pressureState()
-  if not A.players then return nil end
+-- The bias for the number of AI lords attacking the local player: their army has set out (phase
+-- 3) and not yet turned back (7 and later).
+local function attackBias()
+  if not A.players then return 1 end
   local me = u32(A.me)
   local count = 0
   for p = 1, 8 do
@@ -405,11 +420,23 @@ local function pressureState()
     if p ~= me and u32(P + AI_TYPE) ~= 0 and u32(P + AI_OUT1) == 0 and u32(P + AI_OUT2) == 0
       and u32(P + ATTACK_TARGET) == me then
       local phase = u32(P + ATTACK_PHASE)
-      if phase >= 3 and phase <= 7 then count = count + 1 end
+      if phase >= 3 and phase <= 6 then count = count + 1 end
     end
   end
-  if count == 0 then return nil end
+  if count == 0 then return 1 end
   return W.attacks[math.min(count, #W.attacks)]
+end
+
+-- The motion speed for the game speed; real time without the game speed's site.
+local lastSpeed, lastFactor = nil, 1
+local function speedFactor()
+  if not A.speed then return 1 end
+  local v = s32(A.speed)
+  if v ~= lastSpeed then
+    lastSpeed = v
+    lastFactor = v > 0 and math.max(0.3, math.min(3, (v / 50) ^ 0.43)) or 1
+  end
+  return lastFactor
 end
 
 local buildMasks
@@ -417,25 +444,35 @@ local buildMasks
 local function step()
   if not masksBuilt then buildMasks() end
   local t = u32(D + OFF.NOW) / 1000
-  if S.last == nil or t - S.last > 5 or t < S.last then restart(t) end
+  if S.last == nil or t - S.last > 5 or t < S.last then
+    restart(t)
+    S.last = t
+  end
+  local f = speedFactor()
+  w32(D + OFF.SPD, fix(f))
+  -- storm motion runs on motion time
+  S.clock = S.clock + (t - S.last) * f
   S.last = t
 
-  -- pressure rises at once and falls to a weaker state (or ends) after the linger time
-  local p = pressureState()
-  if p and (S.pressure == nil or p.order >= S.pressure.order) then
-    S.pressure, S.pressureEnd = p, nil
-  elseif S.pressure then
-    if S.pressureEnd == nil then S.pressureEnd = t + between(W.lingerLo, W.lingerHi) end
-    if t >= S.pressureEnd then
-      S.pressure, S.pressureEnd = p, nil
-      if not p and W.after then enterCalm(W.after, t) end
-    end
+  -- the bias rises at once and falls after the linger time; the current state's remaining dwell
+  -- follows it
+  local b = attackBias()
+  local bias = S.bias
+  if b >= S.bias then
+    bias, S.biasEnd = b, nil
+  else
+    if S.biasEnd == nil then S.biasEnd = t + between(W.lingerLo, W.lingerHi) end
+    if t >= S.biasEnd then bias, S.biasEnd = b, nil end
+  end
+  if bias ~= S.bias then
+    S.bias = bias
+    local f = dwellFactor(S.calm)
+    S.calmEnd = t + (S.calmEnd - t) * f / S.calmFactor
+    S.calmFactor = f
   end
 
   if t >= S.calmEnd then enterCalm(pickNext(S.calm, t), t) end
-  local target = S.calm
-  if S.pressure and S.pressure.order > target.order then target = S.pressure end
-  show(target, t)
+  show(S.calm, t)
 
   if t >= S.windNext then
     local sign = (S.windTo < 0) and -1 or 1
@@ -471,15 +508,15 @@ local function step()
     -- storm motion grows from 0 at motionStart to full at density 1
     local m = 1
     if W.motionStart > 0 then m = smooth((c.density - W.motionStart) / (1 - W.motionStart)) end
-    local gust, turbulence, lift = c.gust * m, c.turbulence * m * turbDrift(t), c.lift * m
-    local g = gustDrift(t)
+    local gust, turbulence, lift = c.gust * m, c.turbulence * m * turbDrift(S.clock), c.lift * m
+    local g = gustDrift(S.clock)
     -- gusts blow in the wind's direction, easing through zero when it turns
     wind = wind + gust * math.max(-1, math.min(1, 4 * dir)) * g
     -- the eddy field's phases in time, at drifting speeds
-    local ms = (t - S.waveLast) * 1000
-    S.waveLast = t
+    local ms = (S.clock - S.waveLast) * 1000
+    S.waveLast = S.clock
     for i = 1, 3 do
-      S.waves[i] = (S.waves[i] + WAVE_SPEED[i] * waveDrift[i](t) * ms) % 256
+      S.waves[i] = (S.waves[i] + WAVE_SPEED[i] * waveDrift[i](S.clock) * ms) % 256
       w32(D + OFF["Q" .. i], math.floor(S.waves[i]))
     end
     w32(D + OFF.TURB, fix(turbulence * 0.06))
@@ -583,6 +620,12 @@ local function install()
   -- find everything first; nothing is patched before all of it was found
   local render = modules["map-render"]
   A.gamemode = u32(scan("music") + 1)
+  local found, speed = pcall(scan, "speed")
+  if found then
+    A.speed = u32(speed + 9)
+  else
+    log(ERROR, "Map Weather: the particles ignore the game speed: " .. tostring(speed))
+  end
   if #W.attacks > 0 then
     local ok, err = pcall(bindAttacks)
     if not ok then log(ERROR, "Map Weather: attack pressure is off: " .. tostring(err)) end
@@ -599,6 +642,7 @@ local function install()
   w32(D + OFF.C555, spread555(r, g, b))
   w32(D + OFF.NLAYERS, #W.layers)
   w32(D + OFF.RNG, 0x9E3779B9)
+  w32(D + OFF.SPD, 0x10000)
   local total = 0
   for _, l in ipairs(W.layers) do total = total + l.share end
   local cum = 0
@@ -681,6 +725,10 @@ function M:setWeather(spec)
   local bound, view = pcall(function() return modules["map-render"]:binding() end)
   if not bound then
     log(WARNING, "Map Weather is off: Map Render's map picture binding is unavailable")
+    return false
+  end
+  if view.viewX == nil then
+    log(ERROR, "Map Weather is off: Map Render's binding has no view position (viewX)")
     return false
   end
   V = view

@@ -9,13 +9,13 @@ T.OFF = {
   ON = 0x00, NOW = 0x04, NEXT = 0x08, RNG = 0x0C, AEND = 0x10, CEND = 0x14,
   SPEED = 0x18, SIZE = 0x1C, WIND = 0x20, W = 0x24, H = 0x28,
   C565 = 0x2C, C555 = 0x30, NLAYERS = 0x34, DT = 0x38, BASE = 0x3C,
-  MSPREAD = 0x40, CSPREAD = 0x44, ABIT = 0x48, TIME = 0x4C, A = 0x50, RESET = 0x54,
+  MSPREAD = 0x40, CSPREAD = 0x44, ABIT = 0x48, A = 0x50, RESET = 0x54,
   PW = 0x5C, PH = 0x60, FAC = 0x64, ADD = 0x68, CELL = 0x6C, PLACE = 0x70,
   BX = 0x74, BY = 0x78, BYEND = 0x7C, BXEND = 0x80, BCOLS = 0x84, BROWS = 0x88, BK = 0x8C,
   L = 0x90, T = 0x94, CA = 0x98, PX = 0x9C, PY = 0xA0,
   TURB = 0xA4, LIFT = 0xA8, MOVE = 0xAC, P1 = 0xB0, P2 = 0xB4, P3 = 0xB8,
   VX = 0xC0, VY = 0xC4, VKEY = 0xC8, SHX = 0xCC, SHY = 0xD0, OX = 0xD4, OY = 0xD8,
-  Q1 = 0xDC, Q2 = 0xE0, Q3 = 0xE4,
+  Q1 = 0xDC, Q2 = 0xE0, Q3 = 0xE4, SPD = 0xE8, FRAC = 0xEC, CLK = 0xF0,
   LAYERS = 0x100,
 }
 T.DATA_SIZE = 0x200
@@ -24,6 +24,8 @@ T.DATA_SIZE = 0x200
 -- lua), +P1..+P3 the same moved with the map this frame
 -- the view: +VX, +VY its picture position last frame, +VKEY its zoomed-out flag plus scale last
 -- frame, +SHX, +SHY its move this frame (16.16 screen px), +OX, +OY the sum of those moves
+-- motion time: +SPD its speed (16.16, set by lua from the game speed), +DT this frame's motion
+-- time (ms), +FRAC its leftover fraction (1/65536 ms), +CLK the sum of +DT
 -- one layer: +0 share bound (of 65536), +4 lowest fall speed, +8 fall speed range
 -- (16.16 px per ms), +12 sway (px), +16 sway speed (1/65536 turns per ms), +20 wind factor
 -- (16.16), +24 alpha (0..1024), +28 mask table, +32 smallest width, +36 width range (16.16 px)
@@ -37,7 +39,7 @@ T.PART_SIZE = 0x20
 -- and +16 its column and row, +20 coverage bytes 0..32
 T.MASK_STEPS = 61
 T.MASK_MAX = 16
--- a particle fades in or out over 1024 ms
+-- a particle fades in or out over 1024 ms of motion time
 T.LIFE = 1024
 
 -- The layer is six scripts, each assembled on its own with only the values it uses: FASM gets a
@@ -51,7 +53,6 @@ T.frame = [[
   cmp dword [GAMEMODE], 1
   je fr_ret
   call dword [TIMEGET]
-  mov [D_TIME], eax
   mov ecx, eax
   sub ecx, [D_NOW]
   mov [D_NOW], eax
@@ -59,7 +60,15 @@ T.frame = [[
   jbe fr_dtok
   mov ecx, 100
 fr_dtok:
+  ; motion time: real time x the speed set by lua
+  imul ecx, [D_SPD]
+  add ecx, [D_FRAC]
+  mov edx, ecx
+  and edx, 0xFFFF
+  mov [D_FRAC], edx
+  shr ecx, 16
   mov [D_DT], ecx
+  add [D_CLK], ecx
   cmp dword [D_NEXT], 0
   je fr_step
   mov edx, eax
@@ -203,7 +212,10 @@ vw_ret:
 -- Moves, fades and respawns every particle in screen pixels; T.show draws each. Particles stay
 -- with the map: each frame they move against the view's move (Map Render's viewX/viewY, halved in
 -- the zoomed-out view, divided by the scale). A frame with a new scale or zoomed-out view, or a
--- jump of more than 256 picture pixels, moves nothing. With STORM, particles move through an
+-- jump of more than 256 picture pixels or of half the picture, moves nothing. Particles live in
+-- columns -16 to width + 16 and rows -64 to height + 64 and wrap around in both, so the strip the
+-- view uncovers gets the particles of the strip it leaves. One that falls out at the bottom comes
+-- back as a new particle at the top. With STORM, particles move through an
 -- eddy field on the map while [D_MOVE] is set: three waves of the sine table (512 px across,
 -- 512 px down, 1024 px along the diagonal) whose phases in time lua sets. Across: turbulence x
 -- (3 x down wave + diagonal) / 4 joins the wind. Up: the fall is scaled by 1 - lift x (3 x across
@@ -237,16 +249,35 @@ pt_vfull:
   lea eax, [edx+256]
   cmp eax, 512
   ja pt_vdone
-  ; in screen pixels (16.16): move x 65536 x 65536 / scale
+  ; in screen pixels (16.16): move x 65536 x 65536 / scale; ecx across, eax down
   push edx
   mov edx, ecx
   xor eax, eax
   idiv dword [SCALE]
-  mov [D_SHX], eax
-  add [D_OX], eax
+  mov ecx, eax
   pop edx
   xor eax, eax
   idiv dword [SCALE]
+  mov edx, ecx
+  test edx, edx
+  jns pt_vax
+  neg edx
+pt_vax:
+  mov edi, [D_W]
+  shl edi, 15
+  cmp edx, edi
+  jae pt_vdone
+  mov edx, eax
+  test edx, edx
+  jns pt_vay
+  neg edx
+pt_vay:
+  mov edi, [D_H]
+  shl edi, 15
+  cmp edx, edi
+  jae pt_vdone
+  mov [D_SHX], ecx
+  add [D_OX], ecx
   mov [D_SHY], eax
   add [D_OY], eax
 pt_vdone:
@@ -333,19 +364,27 @@ pt_xleft:
   shl eax, 16
   sub [esi], eax
 pt_xok:
-  ; above 128 px over the picture (the view moved down): to the bottom
+  ; above row -64 (the view moved down): the same distance above the bottom
   mov eax, [esi+4]
   sar eax, 16
-  cmp eax, -128
-  jge pt_ytop
+  cmp eax, -64
+  jge pt_ybelow
   mov eax, [D_H]
   add eax, 128
   shl eax, 16
   add [esi+4], eax
   jmp pt_show
-pt_ytop:
-  cmp eax, [D_H]
+pt_ybelow:
+  ; below row height + 64 (fallen out, or the view moved up): a new particle the same distance
+  ; below the top
+  mov ecx, [D_H]
+  add ecx, 64
+  cmp eax, ecx
   jl pt_show
+  mov eax, [D_H]
+  add eax, 128
+  shl eax, 16
+  sub [esi+4], eax
   cmp esi, [D_AEND]
   jae pt_kill
   mov ecx, 1
@@ -494,7 +533,7 @@ sh_strong:
   shr eax, 25
   add eax, 192
   imul eax, [edi+16]
-  imul eax, [D_TIME]
+  imul eax, [D_CLK]
   add eax, [esi+12]
   shr eax, 16
   and eax, 0xFF
@@ -641,8 +680,8 @@ bl_bend:
 ]]
 
 T.spawn = [[
-; ecx = 0: a new particle in slot esi anywhere on the picture, fading in; 1: above the
-; picture, at full strength (changes eax, ecx, edx, edi)
+; ecx = 0: a new particle in slot esi in any row from -64 to height + 64, fading in; 1: at its
+; row, at full strength (changes eax, ecx, edx, edi)
   push ecx
   call sp_init
   pop ecx
@@ -651,18 +690,15 @@ T.spawn = [[
   mov dword [esi+24], 0
   call sp_rand
   xor edx, edx
-  div dword [D_H]
+  mov ecx, [D_H]
+  add ecx, 128
+  div ecx
+  sub edx, 64
   shl edx, 16
   mov [esi+4], edx
   ret
 sp_top:
   mov dword [esi+24], LIFE
-  call sp_rand
-  and eax, 63
-  add eax, 64
-  neg eax
-  shl eax, 16
-  mov [esi+4], eax
   ret
 
 ; xorshift32 in eax (changes edx)

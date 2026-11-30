@@ -16,11 +16,14 @@ sends one with `setWeather`. Without a plugin weather it patches nothing.
   and its brightest pixel is never fainter than at 100 %.
 - Where Smooth Zoom shrinks the picture by taking pixels, each particle pixel covers every picture
   pixel its screen pixel can be taken from, so the particle looks as at 100 %.
-- They move in real time. They keep falling while the game is paused and do not follow the game
-  speed.
-- They stay with the map: when the view scrolls, they keep their place on the ground and new ones
-  come in at the edges. A jump of the view (a minimap click) and a change of zoom keep them on
-  the screen.
+- They move at (game speed / 50) ^ 0.43 times real time, kept within 0.3 to 3: normal at speed
+  50, about half at 10, about double at 250. Falling, wind, sway, gusts and eddies all follow it,
+  and they keep moving at that speed while the game is paused. The weather states' dwell, fade
+  and linger times stay in real time.
+- They stay with the map: when the view scrolls, they keep their place on the ground, and the
+  strip the view uncovers gets the particles of the strip it leaves, on both axes. A jump of the
+  view (a minimap click, or half the screen or more in one frame) and a change of zoom keep them
+  on the screen.
 - Each particle sways at its own speed (0.75 to 1.25 times its layer's) and width (0.5 to 1.5
   times).
 - The map editor gets no weather.
@@ -79,20 +82,23 @@ value between the two; a single number works too.
   variation = 0.15,                -- optional: density and wind change by up to this share
                                    -- across the map (0..0.5, 0 by default)
   pressure = {                     -- enemy lords attacking the local player (all optional)
-    attacks = { "light", "strong" },  -- at least the state for 1, 2, ... attacking lords; the last
-                                      -- one holds for more
-    linger = { 20, 40 },           -- how long a state stays after its attacks end
-    after = "light" },             -- state after the last attack ends
+    attacks = { 2, 4 },            -- the bias for 1, 2, ... attacking lords (1..100); the last
+                                   -- one holds for more; 1 is the plain drift
+    linger = { 20, 40 } },         -- how long a bias stays after its attacks end
   windChange = { 20, 40 },         -- how often the wind picks a new direction and strength
   windEase = 3,                    -- how long the wind takes to change
 }
 ```
 
-- The shown state is the stronger one (later in `states`) of the drifting state and the pressure
-  state.
-- An attacking lord is an AI lord whose attack has reached the local player: its AI attack phase
-  is 3 (the phase in which it taunts the player it attacks) to 7, and the game's AI scheduler
-  still runs it. More attackers raise the pressure state at once; fewer lower it after `linger`.
+- The weather always drifts through its states by `next` and `dwell`. Pressure only tilts the
+  drift with a bias b: each next state's weight is multiplied by b ^ (how many states later in
+  `states` it is than the current one, negative for earlier ones), and the dwell is multiplied
+  by b for the last state, 1 / b for the first, and b ^ -1..1 on a sliding scale between. When
+  b changes, the current state's remaining dwell follows. With b above 1 strong states come
+  more often and last longer, but weaker ones still come, so `next` must allow steps both ways.
+- An attacking lord is an AI lord attacking the local player from the moment its army sets out
+  (AI attack phase 3) until it turns back (phase 7 and later), while the game's AI scheduler
+  still runs it. More attackers raise the bias at once; fewer lower it after `linger`.
 - `variation` follows the view's place on the map: a smooth field with about 2048 world pixels
   between its random values, the same in every game. It scales the density (never above the
   state's full count) and shifts the wind's direction.
@@ -103,21 +109,23 @@ value between the two; a single number works too.
 - Particle shapes are drawn from these numbers when the weather is set. No image files are used.
 - Storm motion does not repeat: gusts ease between lulls and random strengths every 2 to 6 s,
   and the eddy field's three waves change speed, and the turbulence its strength, every 4 to
-  12 s. Eddies lie on the map and move neighbouring particles together; an updraft rises at most
+  12 s (motion time, so faster at higher game speeds). Eddies lie on the map and move neighbouring particles together; an updraft rises at most
   at 1/8 of the particle's fall speed. With `motionStart` 0 it follows the state's values alone.
 
 ## Game sites
 
 The map picture, the view's scroll position and the zoomed-out flag come from Map Render. Map
-Weather finds two more sites with `core.AOBScan`; each matches once in both 1.41 executables
+Weather finds three more sites with `core.AOBScan`; each matches once in both 1.41 executables
 (Crusader `Stronghold Crusader.exe`, Extreme `Stronghold_Crusader_Extreme.exe`). If `music` is
-missing, the weather stays off with one ERROR. `attacks` is scanned only for a weather with
-`pressure.attacks`; if it is missing or its fields do not agree, attack pressure stays off with
-one ERROR and the weather runs without it.
+missing, the weather stays off with one ERROR. If `speed` is missing, the particles move in real
+time with one ERROR. `attacks` is scanned only for a weather with `pressure.attacks`; if it is
+missing or its fields do not agree, attack pressure stays off with one ERROR and the weather runs
+without it. A Map Render without the view's position turns the weather off with one ERROR.
 
 | Name | Where | Use |
 |---|---|---|
 | `music` | head of `handleBattleEndMusicTransition` (Crusader 0x47AF50, Extreme 0x47B120) | Read: the game mode. |
+| `speed` | the scroll speed's scaling by the game speed (0x43416C, 0x4343AC) | Read: the game speed (+9). |
 | `attacks` | the AI's taunt to the player it attacks (0x4D07C0, 0x4D0A10) | Read: the local player (+45) and the players' data (+0x2300 at +30, +0x2BD8 at +70, which must agree). Per player 1..8 (0x39F4 bytes each): +0x2300 AI type, +0x2210 and +0x2244 (0 while the AI scheduler runs it), +0x2BA4 attack phase, +0x2BD8 attacked player. |
 
 ## Other modules
