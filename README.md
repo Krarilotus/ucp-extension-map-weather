@@ -120,10 +120,10 @@ value between the two; a single number works too.
 ## Game sites
 
 The map picture, the view's scroll position and the zoomed-out flag come from Map Render. Map
-Weather finds three more sites with `core.AOBScan`; each matches once in both 1.41 executables
+Weather finds four more sites with `core.AOBScan`; each matches once in both 1.41 executables
 (Crusader `Stronghold Crusader.exe`, Extreme `Stronghold_Crusader_Extreme.exe`). If `music` is
-missing, the weather stays off with one ERROR. If `tick` is missing, the particles move in real
-time with one ERROR. `attacks` is scanned only for a weather with `pressure.attacks`; if it is
+missing, the weather stays off with one ERROR. If `tick` or `pause` is missing, the particles move
+in real time with one ERROR. `attacks` is scanned only for a weather with `pressure.attacks`; if it is
 missing or its fields do not agree, attack pressure stays off with one ERROR and the weather runs
 without it. A Map Render without the view's position turns the weather off with one ERROR.
 
@@ -131,6 +131,7 @@ without it. A Map Render without the view's position turns the weather off with 
 |---|---|---|
 | `music` | head of `handleBattleEndMusicTransition` (Crusader 0x47AF50, Extreme 0x47B120) | Read: the game mode. |
 | `tick` | `determineGameTicksToPerform`, after its tick period is set (0x487B53, 0x487C63) | Patched: the 6-byte `mov [..], edi` at +16 becomes a jump to code that stores `ecx`, the tick period in ms after the single-player speed or the multiplayer speed and its catch-up, and then runs the `mov`. |
+| `pause` | the game loop's pause check (0x57C6E1, 0x57CB0D) | Read: the pause flag (+2). |
 | `attacks` | the AI's taunt to the player it attacks (0x4D07C0, 0x4D0A10) | Read: the local player (+45) and the players' data (+0x2300 at +30, +0x2BD8 at +70, which must agree). Per player 1..8 (0x39F4 bytes each): +0x2300 AI type, +0x2210 and +0x2244 (0 while the AI scheduler runs it), +0x2BA4 attack phase, +0x2BD8 attacked player. |
 
 ## Other modules
@@ -138,5 +139,5 @@ without it. A Map Render without the view's position turns the weather off with 
 - The layer only draws. It writes no game state and has its own random numbers, so games,
   multiplayer and replays stay in sync.
 - Time Provider (`timeprovider`) runs the game's ticks itself and ends `determineGameTicksToPerform`
-  before `tick`; it does not give the tick rate. With it active, Map Weather does not scan `tick`,
-  and the particles move in real time with one WARNING.
+  before `tick`; it does not give the tick rate. With it active, Map Weather scans neither `tick`
+  nor `pause`, and the particles move in real time with one WARNING.

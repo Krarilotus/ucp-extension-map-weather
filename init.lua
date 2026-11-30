@@ -31,6 +31,8 @@ local AOB = {
   -- determineGameTicksToPerform, after the tick rate is set (with the multiplayer catch-up): ecx is
   -- the tick period in ms; the 6-byte `mov [..], edi` at +16 is hooked
   tick = "8B 15 ? ? ? ? 8B 3D ? ? ? ? 2B D1 03 FA 89 3D ? ? ? ? 79 1D 8B C1 F7 D8",
+  -- the game loop's pause check: the pause flag (+2)
+  pause = "39 1D ? ? ? ? 75 3A B9 ? ? ? ? E8 ? ? ? ? 85 C0 75 2C B9 ? ? ? ? E8 ? ? ? ? 85 C0 74 1E",
   -- the AI's taunt to the player it attacks: the players' data (+0x2300 at +30, +0x2BD8 at +70)
   -- and the local player (+45)
   attacks = "56 8B 74 24 08 56 B9 ? ? ? ? E8 ? ? ? ? 85 C0 74 58 8B C6 69 C0 F4 39 00 00 8B 88 ? ? ? ? 53 "
@@ -431,9 +433,10 @@ local function attackBias()
 end
 
 -- The motion speed for the rate the game ticks at (game speed 50 = a 20 ms period), kept while
--- the scheduler does not tick; real time before its first tick and without its site.
+-- the game is paused; real time before its first tick and without its sites.
 local lastPeriod, lastFactor = 0, 1
 local function speedFactor()
+  if not A.paused or u32(A.paused) ~= 0 then return lastFactor end
   local p = u32(D + OFF.TICK)
   if p ~= lastPeriod then
     lastPeriod = p
@@ -610,9 +613,11 @@ buildMasks = function()
   masksBuilt = true
 end
 
--- The tick scheduler's hook site.
+-- The tick scheduler's hook site and the pause flag.
 local function bindSpeed()
-  A.tick = scan("tick")
+  local tick = scan("tick")
+  A.paused = u32(scan("pause") + 2)
+  A.tick = tick
 end
 
 -- The players' data and the local player, bound only for a weather with attack states.
