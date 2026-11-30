@@ -9,7 +9,7 @@ T.OFF = {
   ON = 0x00, NOW = 0x04, NEXT = 0x08, RNG = 0x0C, AEND = 0x10, CEND = 0x14,
   SPEED = 0x18, SIZE = 0x1C, WIND = 0x20, W = 0x24, H = 0x28,
   C565 = 0x2C, C555 = 0x30, NLAYERS = 0x34, DT = 0x38, BASE = 0x3C,
-  MSPREAD = 0x40, CSPREAD = 0x44, ABIT = 0x48, A = 0x50, RESET = 0x54,
+  MSPREAD = 0x40, CSPREAD = 0x44, ABIT = 0x48, A = 0x50, RESET = 0x54, LAST = 0x58,
   PW = 0x5C, PH = 0x60, FAC = 0x64, ADD = 0x68, CELL = 0x6C, PLACE = 0x70,
   BX = 0x74, BY = 0x78, BYEND = 0x7C, BXEND = 0x80, BCOLS = 0x84, BROWS = 0x88, BK = 0x8C,
   L = 0x90, T = 0x94, CA = 0x98, PX = 0x9C, PY = 0xA0,
@@ -26,7 +26,9 @@ T.DATA_SIZE = 0x200
 -- frame, +SHX, +SHY its move this frame (16.16 screen px), +OX, +OY the sum of those moves
 -- motion time: +SPD its speed (16.16, set by lua from the game speed), +DT this frame's motion
 -- time (ms), +FRAC its leftover fraction (1/65536 ms), +CLK the sum of +DT, +RDT this frame's
--- real time (ms) for the particles' fades
+-- real time (ms, at most LIFE) for the particles' fades
+-- slots: +AEND ends the active ones, +CEND those the loop visits (the active ones and the live ones
+-- after them, set by the loop), +LAST the end of the live ones seen so far this frame
 -- one layer: +0 share bound (of 65536), +4 lowest fall speed, +8 fall speed range
 -- (16.16 px per ms), +12 sway (px), +16 sway speed (1/65536 turns per ms), +20 wind factor
 -- (16.16), +24 alpha (0..1024), +28 mask table, +32 smallest width, +36 width range (16.16 px)
@@ -57,11 +59,15 @@ T.frame = [[
   mov ecx, eax
   sub ecx, [D_NOW]
   mov [D_NOW], eax
+  cmp ecx, LIFE
+  jbe fr_rdt
+  mov ecx, LIFE
+fr_rdt:
+  mov [D_RDT], ecx
   cmp ecx, 100
   jbe fr_dtok
   mov ecx, 100
 fr_dtok:
-  mov [D_RDT], ecx
   ; motion time: real time x the speed set by lua
   imul ecx, [D_SPD]
   add ecx, [D_FRAC]
@@ -292,6 +298,12 @@ pt_vay:
   add [D_OY], eax
 pt_vdone:
   mov esi, PARTS
+  mov [D_LAST], esi
+  mov eax, [D_AEND]
+  cmp eax, [D_CEND]
+  jbe pt_cend
+  mov [D_CEND], eax
+pt_cend:
 if STORM
   cmp dword [D_MOVE], 0
   je pt_loop
@@ -404,6 +416,8 @@ pt_kill:
   mov dword [esi+20], 0
   jmp pt_next
 pt_show:
+  lea eax, [esi+32]
+  mov [D_LAST], eax
   ; below the picture: nothing to draw
   mov eax, [esi+4]
   sar eax, 16
@@ -414,6 +428,9 @@ pt_next:
   add esi, 32
   jmp pt_loop
 pt_ret:
+  ; the next frame visits up to the last live slot
+  mov eax, [D_LAST]
+  mov [D_CEND], eax
   ret
 if STORM
 pt_storm:

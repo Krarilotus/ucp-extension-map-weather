@@ -20,7 +20,8 @@ sends one with `setWeather`. Without a plugin weather it patches nothing.
   50, about half at 10, about double at 250. The game speed is the one the game ticks at: the
   single-player speed, or in multiplayer the synchronized game speed. Falling, wind, sway, gusts
   and eddies all follow it, and they keep moving at that speed while the game is paused. The
-  weather states' dwell, fade and linger times and the particles' fades stay in real time.
+  weather states' dwell, fade and linger times and the particles' fades stay in real time, also
+  at low frame rates.
 - They stay with the map: when the view scrolls, they keep their place on the ground, and the
   strip the view uncovers gets the particles of the strip it leaves, on both axes. A jump of the
   view (a minimap click, or half the screen or more in one frame) and a change of zoom keep them
@@ -104,8 +105,8 @@ value between the two; a single number works too.
   between its random values, the same in every game. It scales the density (never above the
   state's full count) and shifts the wind's direction.
 - A cross-fade changes density, speed, size, wind and storm motion together. Particles above
-  the new count fade out over about a second, new ones fade in, and every particle follows the
-  size change.
+  the new count fade out over about a second (and are drawn until they have faded), new ones
+  fade in, and every particle follows the size change.
 - Density depends on the map area, so all resolutions look alike.
 - Particle shapes are drawn from these numbers when the weather is set. No image files are used.
 - Each particle's shape is blended into the map picture eight pixels at a time with SSE2 (a CPU

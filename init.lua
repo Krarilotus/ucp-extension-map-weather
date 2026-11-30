@@ -413,7 +413,7 @@ local function restart(t)
   S.waves, S.clock, S.waveLast = { 0, 0, 0 }, 0, 0
   enterCalm(W.start, t)
   show(W.start, t)
-  S.now, S.live, S.lastActive, S.liveEnd = {}, 0, 0, nil
+  S.now = {}
   w32(D + OFF.RESET, 1)
 end
 
@@ -510,15 +510,6 @@ local function step()
   if zoom < 1 then zoom = 1 end
   local active = math.min(count, math.floor(c.density * vary * count / (zoom * zoom) + 0.5))
   w32(D + OFF.AEND, PARTS + active * templates.PART_SIZE)
-  -- the loop ends after the active slots and those still fading out (1024 ms after a drop)
-  if active >= S.live then
-    S.live, S.liveEnd = active, nil
-  else
-    if active < S.lastActive or S.liveEnd == nil then S.liveEnd = t + 1.1 end
-    if t >= S.liveEnd then S.live, S.liveEnd = active, nil end
-  end
-  S.lastActive = active
-  w32(D + OFF.CEND, PARTS + S.live * templates.PART_SIZE)
   w32(D + OFF.SPEED, fix(c.speed))
   w32(D + OFF.SIZE, fix(c.size))
   local wind = c.wind * (dir + shift)
