@@ -527,7 +527,10 @@ local function install()
     w32(L + 36, fix(l.sizeHi - l.sizeLo))
   end
 
-  local pad = core.allocateCode({ 0x90, 0x90, 0x90, 0x90, 0x90, 0xC3 })
+  local pad = utils.createLuaFunctionWrapper(function(registers)
+    safeStep()
+    return registers
+  end)
   -- one fully covered pixel (the core of a particle drawn smaller than at 100 %)
   local corePixel = core.allocate(21, true)
   w32(corePixel, 1)
@@ -558,11 +561,6 @@ local function install()
   values.PARTICLES = assemble(templates.particles)
   values.VIEW = assemble(templates.view)
   local draw = assemble(templates.frame)
-
-  core.detourCode(function(registers)
-    safeStep()
-    return registers
-  end, pad, 5)
 
   render:addLayer(draw)
   w32(D + OFF.ON, 1)
