@@ -130,10 +130,13 @@ without it. A Map Render without the view's position turns the weather off with 
 | Name | Where | Use |
 |---|---|---|
 | `music` | head of `handleBattleEndMusicTransition` (Crusader 0x47AF50, Extreme 0x47B120) | Read: the game mode. |
-| `tick` | `determineGameTicksToPerform`, where its tick period is set (0x487B51, 0x487C61) | Patched: the 6-byte `mov edx, [..]` at +2 becomes a jump to code that stores `ecx`, the tick period in ms after the single-player speed or the multiplayer speed and its catch-up, and then runs the `mov`. |
+| `tick` | `determineGameTicksToPerform`, after its tick period is set (0x487B53, 0x487C63) | Patched: the 6-byte `mov [..], edi` at +16 becomes a jump to code that stores `ecx`, the tick period in ms after the single-player speed or the multiplayer speed and its catch-up, and then runs the `mov`. |
 | `attacks` | the AI's taunt to the player it attacks (0x4D07C0, 0x4D0A10) | Read: the local player (+45) and the players' data (+0x2300 at +30, +0x2BD8 at +70, which must agree). Per player 1..8 (0x39F4 bytes each): +0x2300 AI type, +0x2210 and +0x2244 (0 while the AI scheduler runs it), +0x2BA4 attack phase, +0x2BD8 attacked player. |
 
 ## Other modules
 
 - The layer only draws. It writes no game state and has its own random numbers, so games,
   multiplayer and replays stay in sync.
+- Time Provider (`timeprovider`) runs the game's ticks itself and ends `determineGameTicksToPerform`
+  before `tick`; it does not give the tick rate. With it active, Map Weather does not scan `tick`,
+  and the particles move in real time with one WARNING.

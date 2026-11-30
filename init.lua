@@ -29,8 +29,8 @@ local AOB = {
   -- head of handleBattleEndMusicTransition: the game mode
   music = "A1 ? ? ? ? 56 57 BF 01 00 00 00 3B C7 8B F1 0F 84 ? ? ? ? 83 F8 06 0F 84 ? ? ? ? 83 3D ? ? ? ? 05",
   -- determineGameTicksToPerform, after the tick rate is set (with the multiplayer catch-up): ecx is
-  -- the tick period in ms; the 6-byte `mov edx, [..]` at +2 is hooked
-  tick = "8B C8 8B 15 ? ? ? ? 8B 3D ? ? ? ? 2B D1 03 FA 89 3D ? ? ? ? 79 1D",
+  -- the tick period in ms; the 6-byte `mov [..], edi` at +16 is hooked
+  tick = "8B 15 ? ? ? ? 8B 3D ? ? ? ? 2B D1 03 FA 89 3D ? ? ? ? 79 1D 8B C1 F7 D8",
   -- the AI's taunt to the player it attacks: the players' data (+0x2300 at +30, +0x2BD8 at +70)
   -- and the local player (+45)
   attacks = "56 8B 74 24 08 56 B9 ? ? ? ? E8 ? ? ? ? 85 C0 74 58 8B C6 69 C0 F4 39 00 00 8B 88 ? ? ? ? 53 "
@@ -610,6 +610,11 @@ buildMasks = function()
   masksBuilt = true
 end
 
+-- The tick scheduler's hook site.
+local function bindSpeed()
+  A.tick = scan("tick")
+end
+
 -- The players' data and the local player, bound only for a weather with attack states.
 local function bindAttacks()
   local site = scan("attacks")
@@ -623,8 +628,12 @@ local function install()
   -- find everything first; nothing is patched before all of it was found
   local render = modules["map-render"]
   A.gamemode = u32(scan("music") + 1)
-  local found, tick = pcall(scan, "tick")
-  if not found then log(ERROR, "Map Weather: the particles ignore the game speed: " .. tostring(tick)) end
+  if modules.timeprovider then
+    log(WARNING, "Map Weather: Time Provider runs the game ticks and does not give their rate; the particles ignore the game speed")
+  else
+    local ok, err = pcall(bindSpeed)
+    if not ok then log(ERROR, "Map Weather: the particles ignore the game speed: " .. tostring(err)) end
+  end
   if #W.attacks > 0 then
     local ok, err = pcall(bindAttacks)
     if not ok then log(ERROR, "Map Weather: attack pressure is off: " .. tostring(err)) end
@@ -713,7 +722,7 @@ local function install()
   local draw = assemble(templates.frame)
 
   -- the tick scheduler stores its tick period
-  if found then core.insertCode(tick + 2, 6, { 0x89, 0x0D, core.itob(D + OFF.TICK) }, nil, "after") end
+  if A.tick then core.insertCode(A.tick + 16, 6, { 0x89, 0x0D, core.itob(D + OFF.TICK) }, nil, "after") end
   render:addLayer(draw)
   w32(D + OFF.ON, 1)
 end
