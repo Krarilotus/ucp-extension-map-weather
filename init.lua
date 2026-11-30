@@ -28,16 +28,11 @@ local M = {}
 local AOB = {
   -- head of handleBattleEndMusicTransition: the game mode
   music = "A1 ? ? ? ? 56 57 BF 01 00 00 00 3B C7 8B F1 0F 84 ? ? ? ? 83 F8 06 0F 84 ? ? ? ? 83 3D ? ? ? ? 05",
+  -- determineGameTicksToPerform, after the tick rate is set (with the multiplayer catch-up): ecx is
+  -- the tick period in ms; the 6-byte `mov edx, [..]` at +2 is hooked
+  tick = "8B C8 8B 15 ? ? ? ? 8B 3D ? ? ? ? 2B D1 03 FA 89 3D ? ? ? ? 79 1D",
   -- the AI's taunt to the player it attacks: the players' data (+0x2300 at +30, +0x2BD8 at +70)
   -- and the local player (+45)
-  -- head of determineGameTicksToPerform: the single-player game speed (+5), the offsets of the
-  -- game mode (+57; 0 or 99 = single player) and the multiplayer game speed (+90) in the
-  -- synchrony state
-  ticks = "53 55 56 8B 35 ? ? ? ? 33 ED 3B F5 75 0B BE 28 00 00 00 89 35 ? ? ? ? BB 01 00 00 00 39 1D ? ? ? ? "
-    .. "74 08 5E 5D 33 C0 5B C2 04 00 39 A9 94 0B 00 00 75 F0 8B 81 ? ? ? ? 3B C5 0F 84 ? ? ? ? 83 F8 63 "
-    .. "0F 84 ? ? ? ? 8B 44 24 10 89 1D ? ? ? ? 8B B1 ? ? ? ?",
-  -- its caller in the game loop: the synchrony state (+20) and the call (+24)
-  ticker = "8B 0D ? ? ? ? 8B 15 ? ? ? ? 89 0D ? ? ? ? 52 B9 ? ? ? ? E8 ? ? ? ? B9 ? ? ? ?",
   attacks = "56 8B 74 24 08 56 B9 ? ? ? ? E8 ? ? ? ? 85 C0 74 58 8B C6 69 C0 F4 39 00 00 8B 88 ? ? ? ? 53 "
     .. "8B 1C B5 ? ? ? ? 57 8B 3D ? ? ? ? 33 D2 83 E9 01 3B 1C BD ? ? ? ? 75 05 BA 17 00 00 00 39 B8 ? ? ? ?",
 }
@@ -435,16 +430,14 @@ local function attackBias()
   return W.attacks[math.min(count, #W.attacks)]
 end
 
--- The motion speed for the game speed the game ticks at: the single-player one, or in multiplayer
--- the synchronized one; real time without the game speed's sites.
-local lastSpeed, lastFactor = nil, 1
+-- The motion speed for the rate the game ticks at (game speed 50 = a 20 ms period), kept while
+-- the scheduler does not tick; real time before its first tick and without its site.
+local lastPeriod, lastFactor = 0, 1
 local function speedFactor()
-  if not A.speed then return 1 end
-  local mode = u32(A.mode)
-  local v = s32((mode == 0 or mode == 99) and A.speed or A.mpSpeed)
-  if v ~= lastSpeed then
-    lastSpeed = v
-    lastFactor = v > 0 and math.max(0.3, math.min(3, (v / 50) ^ 0.43)) or 1
+  local p = u32(D + OFF.TICK)
+  if p ~= lastPeriod then
+    lastPeriod = p
+    lastFactor = p > 0 and math.max(0.3, math.min(3, (20 / p) ^ 0.43)) or 1
   end
   return lastFactor
 end
@@ -617,16 +610,6 @@ buildMasks = function()
   masksBuilt = true
 end
 
--- The game speeds and the game mode of the game's tick scheduler.
-local function bindSpeed()
-  local ticks, caller = scan("ticks"), scan("ticker")
-  if (caller + 29 + s32(caller + 25)) & 0xFFFFFFFF ~= ticks then fail("the tick scheduler's call is not where expected") end
-  local sync = u32(caller + 20)
-  A.mode = sync + u32(ticks + 57)
-  A.mpSpeed = sync + u32(ticks + 90)
-  A.speed = u32(ticks + 5)
-end
-
 -- The players' data and the local player, bound only for a weather with attack states.
 local function bindAttacks()
   local site = scan("attacks")
@@ -640,8 +623,8 @@ local function install()
   -- find everything first; nothing is patched before all of it was found
   local render = modules["map-render"]
   A.gamemode = u32(scan("music") + 1)
-  local found, err = pcall(bindSpeed)
-  if not found then log(ERROR, "Map Weather: the particles ignore the game speed: " .. tostring(err)) end
+  local found, tick = pcall(scan, "tick")
+  if not found then log(ERROR, "Map Weather: the particles ignore the game speed: " .. tostring(tick)) end
   if #W.attacks > 0 then
     local ok, err = pcall(bindAttacks)
     if not ok then log(ERROR, "Map Weather: attack pressure is off: " .. tostring(err)) end
@@ -729,6 +712,8 @@ local function install()
   values.VIEW = assemble(templates.view)
   local draw = assemble(templates.frame)
 
+  -- the tick scheduler stores its tick period
+  if found then core.insertCode(tick + 2, 6, { 0x89, 0x0D, core.itob(D + OFF.TICK) }, nil, "after") end
   render:addLayer(draw)
   w32(D + OFF.ON, 1)
 end
