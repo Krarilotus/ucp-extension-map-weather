@@ -330,10 +330,11 @@ pt_loop:
   jne pt_live
   cmp esi, [D_AEND]
   jae pt_next
-  ; a new particle starts invisible
+pt_new:
+  ; a new particle starts invisible and moves from the next frame on
   xor ecx, ecx
   call SPAWN
-  jmp pt_move
+  jmp pt_show
 pt_live:
   ; over this frame's real time, slots below last frame's active count faded in, the others
   ; faded out and are emptied
@@ -348,11 +349,15 @@ pt_live:
 pt_out:
   mov ecx, [esi+24]
   sub ecx, eax
-  jle pt_kill
+  jg pt_faded
+  ; faded out: emptied, or a new particle where the slot is active again
+  cmp esi, [D_AEND]
+  jb pt_new
+  jmp pt_kill
+pt_faded:
   mov eax, ecx
 pt_life:
   mov [esi+24], eax
-pt_move:
   mov eax, [D_SHX]
   sub [esi], eax
   mov eax, [D_SHY]
@@ -899,12 +904,12 @@ bl_bend:
 
 T.spawn = [[
 ; ecx = 0: a new particle in slot esi in any row from -64 to height + 64, fading in; 1: at its
-; row, at full strength (changes eax, ecx, edx, edi)
+; row, keeping the slot's strength (changes eax, ecx, edx, edi)
   push ecx
   call sp_init
   pop ecx
   test ecx, ecx
-  jnz sp_top
+  jnz sp_ret
   mov dword [esi+24], 0
   call sp_rand
   xor edx, edx
@@ -914,9 +919,7 @@ T.spawn = [[
   sub edx, 64
   shl edx, 16
   mov [esi+4], edx
-  ret
-sp_top:
-  mov dword [esi+24], LIFE
+sp_ret:
   ret
 
 ; xorshift32 in eax (changes edx)
