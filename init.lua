@@ -10,10 +10,13 @@
 --     bigger particles); when it shrinks the picture, they keep their screen size.
 --   * The particles move in real time: they keep falling while the game is paused and do not
 --     follow the game speed. The weather state steps in lua every 100 ms.
---   * Storm motion (gust, turbulence, lift) comes from the wall clock and fixed waves: no random
---     numbers. Without it in the weather, the particle code is assembled without it.
---   * Pressure is the game's own battle music state: battle music on (the state that switches
---     the music to the battle tune) and its "large army" level.
+--   * The particles stay with the map when the view scrolls. Density and wind vary slightly with
+--     the view's place on the map (`variation`).
+--   * Gusts and the speeds of the eddy field drift slowly between random values of the module's
+--     own random numbers, so the motion does not repeat. Without storm motion in the weather, the
+--     particle code is assembled without it.
+--   * Pressure is the number of enemy lords whose attack has reached the local player: their AI
+--     attack phase is 3 (entered with the AI's taunt to the player it attacks) to 7.
 --   * The map editor gets no weather.
 
 local templates = require("templates")
@@ -21,11 +24,12 @@ local templates = require("templates")
 local M = {}
 
 local AOB = {
-  -- head of handleBattleEndMusicTransition: the game mode and the music state
+  -- head of handleBattleEndMusicTransition: the game mode
   music = "A1 ? ? ? ? 56 57 BF 01 00 00 00 3B C7 8B F1 0F 84 ? ? ? ? 83 F8 06 0F 84 ? ? ? ? 83 3D ? ? ? ? 05",
-  -- head of the function that starts the battle music: the music fields it sets
-  battle = "83 3D ? ? ? ? 05 57 8B F9 0F 84 ? ? ? ? 53 56 8B 74 24 10 33 DB C7 05 ? ? ? ? 02 00 00 00 "
-    .. "89 1D ? ? ? ? C7 05 ? ? ? ? 05 00 00 00 89 1D ? ? ? ? 89 35 ? ? ? ?",
+  -- the AI's taunt to the player it attacks: the players' data (+0x2300 at +30, +0x2BD8 at +70)
+  -- and the local player (+45)
+  attacks = "56 8B 74 24 08 56 B9 ? ? ? ? E8 ? ? ? ? 85 C0 74 58 8B C6 69 C0 F4 39 00 00 8B 88 ? ? ? ? 53 "
+    .. "8B 1C B5 ? ? ? ? 57 8B 3D ? ? ? ? 33 D2 83 E9 01 3B 1C BD ? ? ? ? 75 05 BA 17 00 00 00 39 B8 ? ? ? ?",
 }
 
 local OFF = templates.OFF
@@ -33,9 +37,13 @@ local MAX_PARTICLES = 16384
 -- the map surface: 4056 pixels per row, at least 2076 rows
 local SURF_W, SURF_ROWS = 4056, 2076
 local MAX_STATES = 16
--- music state: +0x00 = 5 while battle music plays, +0x10 = 1 for a large army, +0x18 = 1 once
--- the battle music ends
-local MUSIC_BATTLE, MUSIC_LEVEL, MUSIC_ENDING = 0x00, 0x10, 0x18
+-- players' data: 0x39F4 bytes per player 1..8. +0x2300 AI type (0 = no AI), +0x2210 and +0x2244
+-- not 0 while the AI does not run (the AI scheduler's own checks), +0x2BA4 AI attack phase,
+-- +0x2BD8 the player it attacks
+local PLAYER_SIZE = 0x39F4
+local AI_TYPE, AI_OUT1, AI_OUT2, ATTACK_PHASE, ATTACK_TARGET = 0x2300, 0x2210, 0x2244, 0x2BA4, 0x2BD8
+-- world pixels of one cell of the map variation field
+local FIELD_CELL = 2048
 
 ---------------------------------------------------------------------------------------
 -- helpers
@@ -116,7 +124,7 @@ local function readSpec(spec)
     return nil, typeErrors, warnings
   end
   known({ particles = true, states = true, start = true, pressure = true, windChange = true, windEase = true,
-    motionStart = true })(spec, "weather")
+    motionStart = true, variation = true })(spec, "weather")
 
   local p = tab(spec, "particles", "particles") or {}
   known({ color = true, per = true, max = true, layers = true })(p, "particles")
@@ -226,14 +234,17 @@ local function readSpec(spec)
 
   out.start = stateRef(spec.start, "start") or out.states[1]
   local pr = tab(spec, "pressure", "pressure", true) or {}
-  known({ battle = true, large = true, linger = true, after = true })(pr, "pressure")
-  out.battle = stateRef(pr.battle, "pressure.battle")
-  out.large = stateRef(pr.large, "pressure.large") or out.battle
+  known({ attacks = true, linger = true, after = true })(pr, "pressure")
+  out.attacks = {}
+  for i, name in ipairs(tab(pr, "attacks", "pressure.attacks", true) or {}) do
+    out.attacks[#out.attacks + 1] = stateRef(name, "pressure.attacks[" .. i .. "]")
+  end
   out.after = stateRef(pr.after, "pressure.after")
   out.lingerLo, out.lingerHi = range(pr, "linger", 0, 3600, 0, "pressure.linger")
   out.windChangeLo, out.windChangeHi = range(spec, "windChange", 1, 3600, 30, "windChange")
   out.windEase = num(spec, "windEase", 0.1, 60, 3, "windEase")
   out.motionStart = num(spec, "motionStart", 0, 0.99, 0, "motionStart")
+  out.variation = num(spec, "variation", 0, 0.5, 0, "variation")
 
   if #out.layers == 0 then warn("particles.layers has no layer") end
   if #out.states == 0 then warn("states has no state") end
@@ -268,7 +279,55 @@ local function smooth(x)
   return x * x * (3 - 2 * x)
 end
 
+-- A value that eases from one random target to the next, each reached after `spanLo`..`spanHi`
+-- seconds; pick() draws the targets.
+local function drift(spanLo, spanHi, pick)
+  local d = { from = pick(), to = pick(), at = nil, span = between(spanLo, spanHi) }
+  return function(t)
+    if d.at == nil or t < d.at or t > d.at + 60 then d.at = t end
+    while t >= d.at + d.span do
+      d.from, d.to = d.to, pick()
+      d.at = d.at + d.span
+      d.span = between(spanLo, spanHi)
+    end
+    return d.from + (d.to - d.from) * smooth((t - d.at) / d.span)
+  end
+end
+
+-- -1..1 from a whole-number place, the same every game
+local function hash(ix, iy, k)
+  local h = (ix * 374761393 + iy * 668265263 + k * 2246822519) & 0xFFFFFFFF
+  h = ((h ~ (h >> 13)) * 1274126177) & 0xFFFFFFFF
+  return ((h ~ (h >> 16)) & 0xFFFF) / 32767.5 - 1
+end
+
+-- Smooth noise over the map, -1..1: cells of FIELD_CELL world pixels with a random value at each
+-- corner, eased in between.
+local function field(x, y, k)
+  local fx, fy = x / FIELD_CELL, y / FIELD_CELL
+  local ix, iy = math.floor(fx), math.floor(fy)
+  local u, v = smooth(fx - ix), smooth(fy - iy)
+  local a, b = hash(ix, iy, k), hash(ix + 1, iy, k)
+  local c, d = hash(ix, iy + 1, k), hash(ix + 1, iy + 1, k)
+  local top, bottom = a + (b - a) * u, c + (d - c) * u
+  return top + (bottom - top) * v
+end
+
+local function s32(address)
+  local v = u32(address)
+  if v >= 0x80000000 then v = v - 0x100000000 end
+  return v
+end
+
 local S = {}            -- the running weather
+-- gusts: lulls (0) and gusts of 0.3..1, each reached in 2..6 s
+local gustDrift = drift(2, 6, function() return rand() < 0.35 and 0 or between(0.3, 1) end)
+-- the eddy field: its three waves' speeds (0.55..1.45 of 179, 263 and 331 / 4096 of 1/256 turn
+-- per ms) and the turbulence strength (0.6..1.4), each reached in 4..12 s
+local WAVE_SPEED = { 179 / 4096, 263 / 4096, 331 / 4096 }
+local function factor() return between(0.55, 1.45) end
+local waveDrift = { drift(4, 12, factor), drift(4, 12, factor), drift(4, 12, factor) }
+local turbDrift = drift(4, 12, function() return between(0.6, 1.4) end)
 
 local function params(st)
   return { density = st.density, speed = st.speed, size = st.size, wind = st.wind, gust = st.gust,
@@ -330,16 +389,27 @@ local function restart(t)
   S.fadeStart, S.fadeTime = t, 0
   S.pressure, S.pressureEnd = nil, nil
   S.windFrom, S.windTo, S.windStart, S.windNext = 0, 0, t, t
+  S.waves, S.waveLast = { 0, 0, 0 }, t
   enterCalm(W.start, t)
   show(W.start, t)
   w32(D + OFF.RESET, 1)
 end
 
+-- The state for the number of AI lords whose attack has reached the local player.
 local function pressureState()
-  if not A.music then return nil end
-  if u32(A.music + MUSIC_BATTLE) ~= 5 or u32(A.music + MUSIC_ENDING) ~= 0 then return nil end
-  if u32(A.music + MUSIC_LEVEL) == 1 then return W.large end
-  return W.battle
+  if not A.players then return nil end
+  local me = u32(A.me)
+  local count = 0
+  for p = 1, 8 do
+    local P = A.players + p * PLAYER_SIZE
+    if p ~= me and u32(P + AI_TYPE) ~= 0 and u32(P + AI_OUT1) == 0 and u32(P + AI_OUT2) == 0
+      and u32(P + ATTACK_TARGET) == me then
+      local phase = u32(P + ATTACK_PHASE)
+      if phase >= 3 and phase <= 7 then count = count + 1 end
+    end
+  end
+  if count == 0 then return nil end
+  return W.attacks[math.min(count, #W.attacks)]
 end
 
 local buildMasks
@@ -350,15 +420,15 @@ local function step()
   if S.last == nil or t - S.last > 5 or t < S.last then restart(t) end
   S.last = t
 
-  -- pressure holds its state while the battle music plays and for the linger time after it
+  -- pressure rises at once and falls to a weaker state (or ends) after the linger time
   local p = pressureState()
-  if p then
+  if p and (S.pressure == nil or p.order >= S.pressure.order) then
     S.pressure, S.pressureEnd = p, nil
   elseif S.pressure then
     if S.pressureEnd == nil then S.pressureEnd = t + between(W.lingerLo, W.lingerHi) end
     if t >= S.pressureEnd then
-      S.pressure, S.pressureEnd = nil, nil
-      if W.after then enterCalm(W.after, t) end
+      S.pressure, S.pressureEnd = p, nil
+      if not p and W.after then enterCalm(W.after, t) end
     end
   end
 
@@ -378,27 +448,40 @@ local function step()
   local dir = S.windFrom + (S.windTo - S.windFrom) * smooth((t - S.windStart) / W.windEase)
 
   local c = current(t)
+  -- the view's place on the map shifts density and wind direction by up to `variation`
+  local vary, shift = 1, 0
+  if W.variation > 0 then
+    local x, y = s32(V.viewX), s32(V.viewY)
+    vary = 1 + W.variation * field(x, y, 1)
+    shift = W.variation * field(x, y, 2)
+  end
   local w, h = V.mapArea()
   local count = 0
   if w > 0 and h > 0 then count = math.min(W.max, math.floor(w * h / W.per)) end
   -- an enlarged world shows less of it: fewer, bigger particles
   local zoom = u32(V.zoom) / 65536
   if zoom < 1 then zoom = 1 end
-  local active = math.floor(c.density * count / (zoom * zoom) + 0.5)
+  local active = math.min(count, math.floor(c.density * vary * count / (zoom * zoom) + 0.5))
   w32(D + OFF.AEND, PARTS + active * templates.PART_SIZE)
   w32(D + OFF.CEND, PARTS + count * templates.PART_SIZE)
   w32(D + OFF.SPEED, fix(c.speed))
   w32(D + OFF.SIZE, fix(c.size))
-  local wind = c.wind * dir
+  local wind = c.wind * (dir + shift)
   if W.storm then
     -- storm motion grows from 0 at motionStart to full at density 1
     local m = 1
     if W.motionStart > 0 then m = smooth((c.density - W.motionStart) / (1 - W.motionStart)) end
-    local gust, turbulence, lift = c.gust * m, c.turbulence * m, c.lift * m
-    -- gust envelope 0..1: two slow waves (9.4 s and 6.1 s), negative half cut off
-    local g = math.max(0, (math.sin(t * 2 * math.pi / 9.4) + math.sin(t * 2 * math.pi / 6.1)) / 2)
+    local gust, turbulence, lift = c.gust * m, c.turbulence * m * turbDrift(t), c.lift * m
+    local g = gustDrift(t)
     -- gusts blow in the wind's direction, easing through zero when it turns
     wind = wind + gust * math.max(-1, math.min(1, 4 * dir)) * g
+    -- the eddy field's phases in time, at drifting speeds
+    local ms = (t - S.waveLast) * 1000
+    S.waveLast = t
+    for i = 1, 3 do
+      S.waves[i] = (S.waves[i] + WAVE_SPEED[i] * waveDrift[i](t) * ms) % 256
+      w32(D + OFF["Q" .. i], math.floor(S.waves[i]))
+    end
     w32(D + OFF.TURB, fix(turbulence * 0.06))
     -- the share of the fall an updraft of strength 1 takes away: up to 1.125, so a particle
     -- rises at most at 1/8 of its fall speed
@@ -487,25 +570,22 @@ buildMasks = function()
   masksBuilt = true
 end
 
--- The battle music state, bound only for a weather with pressure states.
-local function bindPressure(music)
-  local battle = scan("battle")
-  local state = u32(music + 33)
-  if u32(battle + 2) ~= state or u32(battle + 42) ~= state + MUSIC_BATTLE
-    or u32(battle + 52) ~= state + MUSIC_ENDING or u32(battle + 58) ~= state + MUSIC_LEVEL then
-    fail("the battle music fields are not where expected")
-  end
-  A.music = state
+-- The players' data and the local player, bound only for a weather with attack states.
+local function bindAttacks()
+  local site = scan("attacks")
+  local players = u32(site + 30) - AI_TYPE
+  if u32(site + 70) - ATTACK_TARGET ~= players then fail("the players' data is not where expected") end
+  A.me = u32(site + 45)
+  A.players = players
 end
 
 local function install()
   -- find everything first; nothing is patched before all of it was found
   local render = modules["map-render"]
-  local music = scan("music")
-  A.gamemode = u32(music + 1)
-  if W.battle or W.large then
-    local ok, err = pcall(bindPressure, music)
-    if not ok then log(ERROR, "Map Weather: battle pressure is off: " .. tostring(err)) end
+  A.gamemode = u32(scan("music") + 1)
+  if #W.attacks > 0 then
+    local ok, err = pcall(bindAttacks)
+    if not ok then log(ERROR, "Map Weather: attack pressure is off: " .. tostring(err)) end
   end
 
   -- memory
@@ -550,6 +630,7 @@ local function install()
   local values = {
     GAMEMODE = A.gamemode, TIMEGET = V.timeGetTime, RESX = V.resX, RESY = V.resY,
     HUDFLAG = V.menuBar, SURFPTR = V.surface, CAMX = V.camX, CAMY = V.camY,
+    VIEWX = V.viewX, VIEWY = V.viewY, ZOOMOUT = V.zoomedOut,
     COLORMODE = V.colorMode, PITCH = V.pitch, SCALE = V.scale, ZOOM = V.zoom, SMOOTH = V.smooth,
     SURF_W = SURF_W, SURF_ROWS = SURF_ROWS,
     PARTS = PARTS, PARTS_DW = W.max * templates.PART_SIZE // 4, SINE = sine, PAD = pad,

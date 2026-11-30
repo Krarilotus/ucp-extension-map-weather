@@ -18,6 +18,11 @@ sends one with `setWeather`. Without a plugin weather it patches nothing.
   pixel its screen pixel can be taken from, so the particle looks as at 100 %.
 - They move in real time. They keep falling while the game is paused and do not follow the game
   speed.
+- They stay with the map: when the view scrolls, they keep their place on the ground and new ones
+  come in at the edges. A jump of the view (a minimap click) and a change of zoom keep them on
+  the screen.
+- Each particle sways at its own speed (0.75 to 1.25 times its layer's) and width (0.5 to 1.5
+  times).
 - The map editor gets no weather.
 
 ## API
@@ -71,38 +76,49 @@ value between the two; a single number works too.
   },
   start = "light",                 -- state at the start of a map (fades in from nothing)
   motionStart = 0.5,               -- storm motion grows from this density to density 1 (0..0.99)
-  pressure = {                     -- the game's battle music (all optional)
-    battle = "light",              -- at least this state while battle music plays
-    large = "strong",              -- the same when the game rates the enemy army as large
-    linger = { 20, 40 },           -- how long it stays after the battle music ends
-    after = "light" },             -- state after that
+  variation = 0.15,                -- optional: density and wind change by up to this share
+                                   -- across the map (0..0.5, 0 by default)
+  pressure = {                     -- enemy lords attacking the local player (all optional)
+    attacks = { "light", "strong" },  -- at least the state for 1, 2, ... attacking lords; the last
+                                      -- one holds for more
+    linger = { 20, 40 },           -- how long a state stays after its attacks end
+    after = "light" },             -- state after the last attack ends
   windChange = { 20, 40 },         -- how often the wind picks a new direction and strength
   windEase = 3,                    -- how long the wind takes to change
 }
 ```
 
-- The shown state is the stronger one of the drifting state and the pressure state.
+- The shown state is the stronger one (later in `states`) of the drifting state and the pressure
+  state.
+- An attacking lord is an AI lord whose attack has reached the local player: its AI attack phase
+  is 3 (the phase in which it taunts the player it attacks) to 7, and the game's AI scheduler
+  still runs it. More attackers raise the pressure state at once; fewer lower it after `linger`.
+- `variation` follows the view's place on the map: a smooth field with about 2048 world pixels
+  between its random values, the same in every game. It scales the density (never above the
+  state's full count) and shifts the wind's direction.
 - A cross-fade changes density, speed, size, wind and storm motion together. Particles above
   the new count fade out over about a second, new ones fade in, and every particle follows the
   size change.
 - Density depends on the map area, so all resolutions look alike.
 - Particle shapes are drawn from these numbers when the weather is set. No image files are used.
-- Storm motion follows the clock and fixed waves, not random numbers. Gusts come and go over
-  several seconds; eddies move neighbouring particles together; an updraft rises at most at
-  1/8 of the particle's fall speed. With `motionStart` 0 it follows the state's values alone.
+- Storm motion does not repeat: gusts ease between lulls and random strengths every 2 to 6 s,
+  and the eddy field's three waves change speed, and the turbulence its strength, every 4 to
+  12 s. Eddies lie on the map and move neighbouring particles together; an updraft rises at most
+  at 1/8 of the particle's fall speed. With `motionStart` 0 it follows the state's values alone.
 
 ## Game sites
 
-The map picture comes from Map Render. Map Weather finds two more sites with `core.AOBScan`; each
-matches once in both 1.41 executables (Crusader `Stronghold Crusader.exe`, Extreme
-`Stronghold_Crusader_Extreme.exe`). If `music` is missing, the weather stays off with one ERROR.
-`battle` is scanned only for a weather with `pressure.battle` or `pressure.large`; if it is
-missing or the fields do not agree, pressure stays off with one ERROR and the weather runs without it.
+The map picture, the view's scroll position and the zoomed-out flag come from Map Render. Map
+Weather finds two more sites with `core.AOBScan`; each matches once in both 1.41 executables
+(Crusader `Stronghold Crusader.exe`, Extreme `Stronghold_Crusader_Extreme.exe`). If `music` is
+missing, the weather stays off with one ERROR. `attacks` is scanned only for a weather with
+`pressure.attacks`; if it is missing or its fields do not agree, attack pressure stays off with
+one ERROR and the weather runs without it.
 
 | Name | Where | Use |
 |---|---|---|
-| `music` | head of `handleBattleEndMusicTransition` (Crusader 0x47AF50, Extreme 0x47B120) | Read: the game mode and the music state. |
-| `battle` | head of the function that starts the battle music (0x47AB10, 0x47ACE0) | Checks the music fields: +0x00 = 5 battle music, +0x10 = 1 large army, +0x18 = 1 ending. |
+| `music` | head of `handleBattleEndMusicTransition` (Crusader 0x47AF50, Extreme 0x47B120) | Read: the game mode. |
+| `attacks` | the AI's taunt to the player it attacks (0x4D07C0, 0x4D0A10) | Read: the local player (+45) and the players' data (+0x2300 at +30, +0x2BD8 at +70, which must agree). Per player 1..8 (0x39F4 bytes each): +0x2300 AI type, +0x2210 and +0x2244 (0 while the AI scheduler runs it), +0x2BA4 attack phase, +0x2BD8 attacked player. |
 
 ## Other modules
 

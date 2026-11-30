@@ -14,18 +14,24 @@ T.OFF = {
   BX = 0x74, BY = 0x78, BYEND = 0x7C, BXEND = 0x80, BCOLS = 0x84, BROWS = 0x88, BK = 0x8C,
   L = 0x90, T = 0x94, CA = 0x98, PX = 0x9C, PY = 0xA0,
   TURB = 0xA4, LIFT = 0xA8, MOVE = 0xAC, P1 = 0xB0, P2 = 0xB4, P3 = 0xB8,
-  LAYERS = 0xC0,
+  VX = 0xC0, VY = 0xC4, VKEY = 0xC8, SHX = 0xCC, SHY = 0xD0, OX = 0xD4, OY = 0xD8,
+  Q1 = 0xDC, Q2 = 0xE0, Q3 = 0xE4,
+  LAYERS = 0x100,
 }
-T.DATA_SIZE = 0x1C0
+T.DATA_SIZE = 0x200
 -- storm motion: +TURB turbulence (16.16 px per ms), +LIFT updraft share of the fall (16.16),
--- +MOVE 1 while either is above 0, +P1..+P3 the field's wave phases this frame (1/256 turns)
+-- +MOVE 1 while either is above 0, +Q1..+Q3 the field's wave phases in time (1/256 turns, set by
+-- lua), +P1..+P3 the same moved with the map this frame
+-- the view: +VX, +VY its picture position last frame, +VKEY its zoomed-out flag plus scale last
+-- frame, +SHX, +SHY its move this frame (16.16 screen px), +OX, +OY the sum of those moves
 -- one layer: +0 share bound (of 65536), +4 lowest fall speed, +8 fall speed range
 -- (16.16 px per ms), +12 sway (px), +16 sway speed (1/65536 turns per ms), +20 wind factor
 -- (16.16), +24 alpha (0..1024), +28 mask table, +32 smallest width, +36 width range (16.16 px)
 T.LAYER_SIZE = 0x40
 T.MAX_LAYERS = 4
 -- one particle: +0 x, +4 y (16.16 screen px), +8 fall speed (16.16 px per ms), +12 sway
--- phase, +16 layer, +20 width (16.16 px, 0 = no particle in this slot), +24 life (0..1024)
+-- phase (its top 7 bits set its sway speed, the next 7 its sway width), +16 layer, +20 width
+-- (16.16 px, 0 = no particle in this slot), +24 life (0..1024)
 T.PART_SIZE = 0x20
 -- masks: widths 1 to 16 pixels in quarter steps; +0 width, +4 height, +8 highest coverage, +12
 -- and +16 its column and row, +20 coverage bytes 0..32
@@ -194,26 +200,73 @@ vw_ret:
   ret
 ]]
 
--- Moves, fades and respawns every particle in screen pixels; T.show draws each. With STORM,
--- particles move through an eddy field while [D_MOVE] is set: three waves of the sine table
--- (512 px across, 512 px down, 1024 px along the diagonal), moving with periods of 5.9, 4.0 and
--- 3.2 s. Across: turbulence x (3 x down wave + diagonal) / 4 joins the wind. Up: the fall is
--- scaled by 1 - lift x (3 x across wave + diagonal) / 4, from 16 px above the picture.
+-- Moves, fades and respawns every particle in screen pixels; T.show draws each. Particles stay
+-- with the map: each frame they move against the view's move (Map Render's viewX/viewY, halved in
+-- the zoomed-out view, divided by the scale). A frame with a new scale or zoomed-out view, or a
+-- jump of more than 256 picture pixels, moves nothing. With STORM, particles move through an
+-- eddy field on the map while [D_MOVE] is set: three waves of the sine table (512 px across,
+-- 512 px down, 1024 px along the diagonal) whose phases in time lua sets. Across: turbulence x
+-- (3 x down wave + diagonal) / 4 joins the wind. Up: the fall is scaled by 1 - lift x (3 x across
+-- wave + diagonal) / 4, from 16 px above the picture.
 T.particles = [[
+  ; the view's move since the last frame in picture pixels: ecx across, edx down
+  mov eax, [VIEWX]
+  mov edx, [VIEWY]
+  cmp dword [ZOOMOUT], 0
+  je pt_vfull
+  sar eax, 1
+  sar edx, 1
+pt_vfull:
+  mov ecx, eax
+  sub ecx, [D_VX]
+  mov [D_VX], eax
+  mov eax, edx
+  sub edx, [D_VY]
+  mov [D_VY], eax
+  xor eax, eax
+  mov [D_SHX], eax
+  mov [D_SHY], eax
+  mov eax, [SCALE]
+  add eax, [ZOOMOUT]
+  cmp eax, [D_VKEY]
+  mov [D_VKEY], eax
+  jne pt_vdone
+  lea eax, [ecx+256]
+  cmp eax, 512
+  ja pt_vdone
+  lea eax, [edx+256]
+  cmp eax, 512
+  ja pt_vdone
+  ; in screen pixels (16.16): move x 65536 x 65536 / scale
+  push edx
+  mov edx, ecx
+  xor eax, eax
+  idiv dword [SCALE]
+  mov [D_SHX], eax
+  add [D_OX], eax
+  pop edx
+  xor eax, eax
+  idiv dword [SCALE]
+  mov [D_SHY], eax
+  add [D_OY], eax
+pt_vdone:
   mov esi, PARTS
 if STORM
   cmp dword [D_MOVE], 0
   je pt_loop
-  mov eax, [D_TIME]
-  imul ecx, eax, 179
-  shr ecx, 12
-  mov [D_P1], ecx
-  imul ecx, eax, 263
-  shr ecx, 12
-  mov [D_P2], ecx
-  imul ecx, eax, 331
-  shr ecx, 12
-  mov [D_P3], ecx
+  mov eax, [D_OX]
+  sar eax, 17
+  add eax, [D_Q1]
+  mov [D_P1], eax
+  mov eax, [D_OY]
+  sar eax, 17
+  add eax, [D_Q2]
+  mov [D_P2], eax
+  mov eax, [D_OX]
+  add eax, [D_OY]
+  sar eax, 18
+  add eax, [D_Q3]
+  mov [D_P3], eax
 end if
 pt_loop:
   cmp esi, [D_CEND]
@@ -241,6 +294,10 @@ pt_out:
   mov eax, ecx
 pt_life:
   mov [esi+24], eax
+  mov eax, [D_SHX]
+  sub [esi], eax
+  mov eax, [D_SHY]
+  sub [esi+4], eax
 if STORM
   cmp dword [D_MOVE], 0
   jne pt_storm
@@ -276,8 +333,17 @@ pt_xleft:
   shl eax, 16
   sub [esi], eax
 pt_xok:
+  ; above 128 px over the picture (the view moved down): to the bottom
   mov eax, [esi+4]
   sar eax, 16
+  cmp eax, -128
+  jge pt_ytop
+  mov eax, [D_H]
+  add eax, 128
+  shl eax, 16
+  add [esi+4], eax
+  jmp pt_show
+pt_ytop:
   cmp eax, [D_H]
   jl pt_show
   cmp esi, [D_AEND]
@@ -422,15 +488,24 @@ sh_hhi:
   mov eax, [ebx+16]
   mov [D_PY], eax
 sh_strong:
-  ; place: screen position with sway, in cells
-  mov eax, [D_TIME]
+  ; place: screen position with sway, in cells; the particle's phase sets its sway speed to
+  ; 0.75..1.25 and its sway width to 0.5..1.5 times the layer's
+  mov eax, [esi+12]
+  shr eax, 25
+  add eax, 192
   imul eax, [edi+16]
+  imul eax, [D_TIME]
   add eax, [esi+12]
-  shr eax, 8
+  shr eax, 16
   and eax, 0xFF
   mov eax, [SINE+eax*4]
   imul eax, [edi+12]
-  sar eax, 16
+  mov ecx, [esi+12]
+  shr ecx, 18
+  and ecx, 127
+  add ecx, 64
+  imul eax, ecx
+  sar eax, 23
   mov ecx, [esi]
   sar ecx, 16
   add ecx, eax
