@@ -15,7 +15,7 @@ T.OFF = {
   L = 0x90, T = 0x94, CA = 0x98, PX = 0x9C, PY = 0xA0,
   TURB = 0xA4, LIFT = 0xA8, MOVE = 0xAC, P1 = 0xB0, P2 = 0xB4, P3 = 0xB8,
   VX = 0xC0, VY = 0xC4, VKEY = 0xC8, SHX = 0xCC, SHY = 0xD0, OX = 0xD4, OY = 0xD8,
-  Q1 = 0xDC, Q2 = 0xE0, Q3 = 0xE4, SPD = 0xE8, FRAC = 0xEC, CLK = 0xF0,
+  Q1 = 0xDC, Q2 = 0xE0, Q3 = 0xE4, SPD = 0xE8, FRAC = 0xEC, CLK = 0xF0, RDT = 0xF4,
   LAYERS = 0x100,
 }
 T.DATA_SIZE = 0x200
@@ -25,7 +25,8 @@ T.DATA_SIZE = 0x200
 -- the view: +VX, +VY its picture position last frame, +VKEY its zoomed-out flag plus scale last
 -- frame, +SHX, +SHY its move this frame (16.16 screen px), +OX, +OY the sum of those moves
 -- motion time: +SPD its speed (16.16, set by lua from the game speed), +DT this frame's motion
--- time (ms), +FRAC its leftover fraction (1/65536 ms), +CLK the sum of +DT
+-- time (ms), +FRAC its leftover fraction (1/65536 ms), +CLK the sum of +DT, +RDT this frame's
+-- real time (ms) for the particles' fades
 -- one layer: +0 share bound (of 65536), +4 lowest fall speed, +8 fall speed range
 -- (16.16 px per ms), +12 sway (px), +16 sway speed (1/65536 turns per ms), +20 wind factor
 -- (16.16), +24 alpha (0..1024), +28 mask table, +32 smallest width, +36 width range (16.16 px)
@@ -39,7 +40,7 @@ T.PART_SIZE = 0x20
 -- and +16 its column and row, +20 coverage bytes 0..32
 T.MASK_STEPS = 61
 T.MASK_MAX = 16
--- a particle fades in or out over 1024 ms of motion time
+-- a particle fades in or out over 1024 ms
 T.LIFE = 1024
 
 -- The layer is six scripts, each assembled on its own with only the values it uses: FASM gets a
@@ -60,6 +61,7 @@ T.frame = [[
   jbe fr_dtok
   mov ecx, 100
 fr_dtok:
+  mov [D_RDT], ecx
   ; motion time: real time x the speed set by lua
   imul ecx, [D_SPD]
   add ecx, [D_FRAC]
@@ -309,8 +311,8 @@ pt_loop:
   xor ecx, ecx
   call SPAWN
 pt_live:
-  ; slots below the active count fade in, the others fade out and are emptied
-  mov eax, [D_DT]
+  ; slots below the active count fade in, the others fade out and are emptied (real time)
+  mov eax, [D_RDT]
   cmp esi, [D_AEND]
   jae pt_out
   add eax, [esi+24]

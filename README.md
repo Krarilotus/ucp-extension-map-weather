@@ -17,9 +17,10 @@ sends one with `setWeather`. Without a plugin weather it patches nothing.
 - Where Smooth Zoom shrinks the picture by taking pixels, each particle pixel covers every picture
   pixel its screen pixel can be taken from, so the particle looks as at 100 %.
 - They move at (game speed / 50) ^ 0.43 times real time, kept within 0.3 to 3: normal at speed
-  50, about half at 10, about double at 250. Falling, wind, sway, gusts and eddies all follow it,
-  and they keep moving at that speed while the game is paused. The weather states' dwell, fade
-  and linger times stay in real time.
+  50, about half at 10, about double at 250. The game speed is the one the game ticks at: the
+  single-player speed, or in multiplayer the synchronized game speed. Falling, wind, sway, gusts
+  and eddies all follow it, and they keep moving at that speed while the game is paused. The
+  weather states' dwell, fade and linger times and the particles' fades stay in real time.
 - They stay with the map: when the view scrolls, they keep their place on the ground, and the
   strip the view uncovers gets the particles of the strip it leaves, on both axes. A jump of the
   view (a minimap click, or half the screen or more in one frame) and a change of zoom keep them
@@ -115,17 +116,18 @@ value between the two; a single number works too.
 ## Game sites
 
 The map picture, the view's scroll position and the zoomed-out flag come from Map Render. Map
-Weather finds three more sites with `core.AOBScan`; each matches once in both 1.41 executables
+Weather finds four more sites with `core.AOBScan`; each matches once in both 1.41 executables
 (Crusader `Stronghold Crusader.exe`, Extreme `Stronghold_Crusader_Extreme.exe`). If `music` is
-missing, the weather stays off with one ERROR. If `speed` is missing, the particles move in real
-time with one ERROR. `attacks` is scanned only for a weather with `pressure.attacks`; if it is
+missing, the weather stays off with one ERROR. If `ticks` or `ticker` is missing or they do not
+agree, the particles move in real time with one ERROR. `attacks` is scanned only for a weather with `pressure.attacks`; if it is
 missing or its fields do not agree, attack pressure stays off with one ERROR and the weather runs
 without it. A Map Render without the view's position turns the weather off with one ERROR.
 
 | Name | Where | Use |
 |---|---|---|
 | `music` | head of `handleBattleEndMusicTransition` (Crusader 0x47AF50, Extreme 0x47B120) | Read: the game mode. |
-| `speed` | the scroll speed's scaling by the game speed (0x43416C, 0x4343AC) | Read: the game speed (+9). |
+| `ticks` | head of `determineGameTicksToPerform` (0x487A30, 0x487B40) | Read: the single-player game speed (+5), the offsets in the synchrony state of the game mode (+57, 0x618; 0 or 99 = single player) and of the multiplayer game speed (+90; 0x106E38, 0x1632C8). |
+| `ticker` | its call in the game loop (0x57C31A, 0x57C74A) | Read: the synchrony state (+20). Its call (+24) must reach `ticks`. |
 | `attacks` | the AI's taunt to the player it attacks (0x4D07C0, 0x4D0A10) | Read: the local player (+45) and the players' data (+0x2300 at +30, +0x2BD8 at +70, which must agree). Per player 1..8 (0x39F4 bytes each): +0x2300 AI type, +0x2210 and +0x2244 (0 while the AI scheduler runs it), +0x2BA4 attack phase, +0x2BD8 attacked player. |
 
 ## Other modules
