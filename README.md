@@ -106,7 +106,8 @@ value between the two; a single number works too.
   state's full count) and shifts the wind's direction.
 - A cross-fade changes density, speed, size, wind and storm motion together. Particles above
   the new count fade out over about a second (and are drawn until they have faded), new ones
-  fade in, and every particle follows the size change.
+  fade in from nothing, and every particle follows the size change. A frame's time fades the
+  particles toward the count of the frame before, so one long frame does not finish a fade.
 - Density depends on the map area, so all resolutions look alike.
 - Particle shapes are drawn from these numbers when the weather is set. No image files are used.
 - Each particle's shape is blended into the map picture eight pixels at a time with SSE2 (a CPU

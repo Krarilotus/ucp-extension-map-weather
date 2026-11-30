@@ -13,7 +13,7 @@ T.OFF = {
   PW = 0x5C, PH = 0x60, FAC = 0x64, ADD = 0x68, CELL = 0x6C, PLACE = 0x70,
   BX = 0x74, BY = 0x78, BYEND = 0x7C, BXEND = 0x80, BCOLS = 0x84, BROWS = 0x88, BK = 0x8C,
   L = 0x90, T = 0x94, CA = 0x98, PX = 0x9C, PY = 0xA0,
-  TURB = 0xA4, LIFT = 0xA8, MOVE = 0xAC, P1 = 0xB0, P2 = 0xB4, P3 = 0xB8,
+  TURB = 0xA4, LIFT = 0xA8, MOVE = 0xAC, P1 = 0xB0, P2 = 0xB4, P3 = 0xB8, PEND = 0xBC,
   VX = 0xC0, VY = 0xC4, VKEY = 0xC8, SHX = 0xCC, SHY = 0xD0, OX = 0xD4, OY = 0xD8,
   Q1 = 0xDC, Q2 = 0xE0, Q3 = 0xE4, SPD = 0xE8, FRAC = 0xEC, CLK = 0xF0, RDT = 0xF4, CPIX = 0xF8, XK = 0xFC,
   LAYERS = 0x100,
@@ -28,8 +28,9 @@ T.DATA_SIZE = 0x200
 -- time (ms), +FRAC its leftover fraction (1/65536 ms), +CLK the sum of +DT, +RDT this frame's
 -- real time (ms, at most LIFE) for the particles' fades, +TICK the game's tick period (ms, written
 -- by the tick scheduler's hook, 0 before its first tick)
--- slots: +AEND ends the active ones, +CEND those the loop visits (the active ones and the live ones
--- after them, set by the loop), +LAST the end of the live ones seen so far this frame
+-- slots: +AEND ends the active ones, +PEND the active ones of the last frame (they set the fades
+-- over this frame's time), +CEND those the loop visits (the active ones and the live ones after
+-- them, set by the loop), +LAST the end of the live ones seen so far this frame
 -- one layer: +0 share bound (of 65536), +4 lowest fall speed, +8 fall speed range
 -- (16.16 px per ms), +12 sway (px), +16 sway speed (1/65536 turns per ms), +20 wind factor
 -- (16.16), +24 alpha (0..1024), +28 mask table, +32 smallest width, +36 width range (16.16 px)
@@ -329,12 +330,15 @@ pt_loop:
   jne pt_live
   cmp esi, [D_AEND]
   jae pt_next
+  ; a new particle starts invisible
   xor ecx, ecx
   call SPAWN
+  jmp pt_move
 pt_live:
-  ; slots below the active count fade in, the others fade out and are emptied (real time)
+  ; over this frame's real time, slots below last frame's active count faded in, the others
+  ; faded out and are emptied
   mov eax, [D_RDT]
-  cmp esi, [D_AEND]
+  cmp esi, [D_PEND]
   jae pt_out
   add eax, [esi+24]
   cmp eax, LIFE
@@ -348,6 +352,7 @@ pt_out:
   mov eax, ecx
 pt_life:
   mov [esi+24], eax
+pt_move:
   mov eax, [D_SHX]
   sub [esi], eax
   mov eax, [D_SHY]
@@ -432,6 +437,8 @@ pt_ret:
   ; the next frame visits up to the last live slot
   mov eax, [D_LAST]
   mov [D_CEND], eax
+  mov eax, [D_AEND]
+  mov [D_PEND], eax
   ret
 if STORM
 pt_storm:
