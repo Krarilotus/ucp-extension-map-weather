@@ -335,6 +335,7 @@ local gustDrift = drift(2, 6, function() return rand() < 0.35 and 0 or between(0
 -- the eddy field: its three waves' speeds (0.55..1.45 of 179, 263 and 331 / 4096 of 1/256 turn
 -- per ms) and the turbulence strength (0.6..1.4), each reached in 4..12 s
 local WAVE_SPEED = { 179 / 4096, 263 / 4096, 331 / 4096 }
+local WAVE_OFF = { OFF.Q1, OFF.Q2, OFF.Q3 }
 local function factor() return between(0.55, 1.45) end
 local waveDrift = { drift(4, 12, factor), drift(4, 12, factor), drift(4, 12, factor) }
 local turbDrift = drift(4, 12, function() return between(0.6, 1.4) end)
@@ -344,10 +345,10 @@ local function params(st)
     turbulence = st.turbulence, lift = st.lift }
 end
 
-local function current(t)
+-- the cross-faded values now, into c
+local function current(t, c)
   local k = 1
   if S.fadeTime > 0 then k = smooth((t - S.fadeStart) / S.fadeTime) end
-  local c = {}
   for key, v in pairs(S.to) do c[key] = S.from[key] + (v - S.from[key]) * k end
   return c
 end
@@ -360,7 +361,7 @@ local function show(st, t)
   else
     fade = between(st.fadeLo, st.fadeHi)
   end
-  S.from = current(t)
+  S.from = current(t, {})
   S.to = params(st)
   S.fadeStart, S.fadeTime = t, fade
   S.shown = st
@@ -412,6 +413,7 @@ local function restart(t)
   S.waves, S.clock, S.waveLast = { 0, 0, 0 }, 0, 0
   enterCalm(W.start, t)
   show(W.start, t)
+  S.now, S.live, S.lastActive, S.liveEnd = {}, 0, 0, nil
   w32(D + OFF.RESET, 1)
 end
 
@@ -492,7 +494,7 @@ local function step()
   end
   local dir = S.windFrom + (S.windTo - S.windFrom) * smooth((t - S.windStart) / W.windEase)
 
-  local c = current(t)
+  local c = current(t, S.now)
   -- the view's place on the map shifts density and wind direction by up to `variation`
   local vary, shift = 1, 0
   if W.variation > 0 then
@@ -508,7 +510,15 @@ local function step()
   if zoom < 1 then zoom = 1 end
   local active = math.min(count, math.floor(c.density * vary * count / (zoom * zoom) + 0.5))
   w32(D + OFF.AEND, PARTS + active * templates.PART_SIZE)
-  w32(D + OFF.CEND, PARTS + count * templates.PART_SIZE)
+  -- the loop ends after the active slots and those still fading out (1024 ms after a drop)
+  if active >= S.live then
+    S.live, S.liveEnd = active, nil
+  else
+    if active < S.lastActive or S.liveEnd == nil then S.liveEnd = t + 1.1 end
+    if t >= S.liveEnd then S.live, S.liveEnd = active, nil end
+  end
+  S.lastActive = active
+  w32(D + OFF.CEND, PARTS + S.live * templates.PART_SIZE)
   w32(D + OFF.SPEED, fix(c.speed))
   w32(D + OFF.SIZE, fix(c.size))
   local wind = c.wind * (dir + shift)
@@ -525,7 +535,7 @@ local function step()
     S.waveLast = S.clock
     for i = 1, 3 do
       S.waves[i] = (S.waves[i] + WAVE_SPEED[i] * waveDrift[i](S.clock) * ms) % 256
-      w32(D + OFF["Q" .. i], math.floor(S.waves[i]))
+      w32(D + WAVE_OFF[i], math.floor(S.waves[i]))
     end
     w32(D + OFF.TURB, fix(turbulence * 0.06))
     -- the share of the fall an updraft of strength 1 takes away: up to 1.125, so a particle
@@ -590,7 +600,8 @@ local function makeMask(size, soft, stretch)
   for i, b in ipairs(bytes) do
     if b > peak then peak, at = b, i end
   end
-  local m = core.allocate(20 + #bytes, true)
+  -- 8 bytes more: the blend reads coverage eight bytes at a time
+  local m = core.allocate(20 + #bytes + 8, true)
   w32(m, w)
   w32(m + 4, h)
   w32(m + 8, peak)
@@ -654,6 +665,22 @@ local function install()
   local r, g, b = math.floor(W.color[1]), math.floor(W.color[2]), math.floor(W.color[3])
   w32(D + OFF.C565, spread565(r, g, b))
   w32(D + OFF.C555, spread555(r, g, b))
+  -- the SSE2 blend's constants per colour mode, eight words each, 16-byte aligned: 32, the blue,
+  -- green and red masks, blue, green, red, the kept top bit, the red shift, masks of 1 to 7 lanes
+  local xk = core.allocate(2 * 0x100 + 16, true)
+  xk = (xk + 15) & ~15
+  local function words(at, v)
+    for k = 0, 3 do w32(at + 4 * k, v | (v << 16)) end
+  end
+  local function block(at, gMask, rShift, top, cr, cg, cb)
+    for k, v in ipairs({ 32, 31, gMask, 31, cb, cg, cr, top }) do words(at + 16 * (k - 1), v) end
+    w32(at + 128, rShift)
+    for n = 1, 7 do
+      for k = 0, n - 1 do core.writeSmallInteger(at + 128 + 16 * n + 2 * k, 0xFFFF) end
+    end
+  end
+  block(xk, 63, 11, 0, r >> 3, g >> 2, b >> 3)
+  block(xk + 0x100, 31, 10, 0x8000, r >> 3, g >> 3, b >> 3)
   w32(D + OFF.NLAYERS, #W.layers)
   w32(D + OFF.RNG, 0x9E3779B9)
   w32(D + OFF.SPD, 0x10000)
@@ -680,7 +707,7 @@ local function install()
     return registers
   end)
   -- one fully covered pixel (the core of a particle drawn smaller than at 100 %)
-  local corePixel = core.allocate(21, true)
+  local corePixel = core.allocate(29, true)
   w32(corePixel, 1)
   w32(corePixel + 4, 1)
   w32(corePixel + 8, 32)
@@ -693,7 +720,7 @@ local function install()
     SURF_W = SURF_W, SURF_ROWS = SURF_ROWS,
     PARTS = PARTS, PARTS_DW = W.max * templates.PART_SIZE // 4, SINE = sine, PAD = pad,
     LAYER_SIZE = templates.LAYER_SIZE, MASK_MAX = templates.MASK_MAX, LIFE = templates.LIFE,
-    CORE = corePixel, STORM = W.storm and 1 or 0,
+    CORE = corePixel, STORM = W.storm and 1 or 0, X565 = xk, X555 = xk + 0x100,
   }
   for name, o in pairs(OFF) do values["D_" .. name] = D + o end
   -- each script gets only the values it uses (every name takes some of FASM's fixed 64 KB)

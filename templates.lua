@@ -15,7 +15,7 @@ T.OFF = {
   L = 0x90, T = 0x94, CA = 0x98, PX = 0x9C, PY = 0xA0,
   TURB = 0xA4, LIFT = 0xA8, MOVE = 0xAC, P1 = 0xB0, P2 = 0xB4, P3 = 0xB8,
   VX = 0xC0, VY = 0xC4, VKEY = 0xC8, SHX = 0xCC, SHY = 0xD0, OX = 0xD4, OY = 0xD8,
-  Q1 = 0xDC, Q2 = 0xE0, Q3 = 0xE4, SPD = 0xE8, FRAC = 0xEC, CLK = 0xF0, RDT = 0xF4,
+  Q1 = 0xDC, Q2 = 0xE0, Q3 = 0xE4, SPD = 0xE8, FRAC = 0xEC, CLK = 0xF0, RDT = 0xF4, CPIX = 0xF8, XK = 0xFC,
   LAYERS = 0x100,
 }
 T.DATA_SIZE = 0x200
@@ -199,13 +199,21 @@ vw_phok:
   mov eax, [D_C565]
   mov [D_CSPREAD], eax
   mov dword [D_ABIT], 0
+  mov dword [D_XK], X565
   cmp dword [COLORMODE], 0x565
   je vw_cols
   mov dword [D_MSPREAD], 0x03E07C1F
   mov eax, [D_C555]
   mov [D_CSPREAD], eax
   mov dword [D_ABIT], 0x8000
+  mov dword [D_XK], X555
 vw_cols:
+  ; the colour as one pixel
+  mov edx, eax
+  shr edx, 16
+  or eax, edx
+  and eax, 0xFFFF
+  mov [D_CPIX], eax
   jmp PARTICLES
 vw_ret:
   ret
@@ -396,6 +404,11 @@ pt_kill:
   mov dword [esi+20], 0
   jmp pt_next
 pt_show:
+  ; below the picture: nothing to draw
+  mov eax, [esi+4]
+  sar eax, 16
+  cmp eax, [D_H]
+  jge pt_next
   call SHOW
 pt_next:
   add esi, 32
@@ -577,6 +590,184 @@ sh_ret:
 T.blit = [[
 ; ecx = left, edx = top (cells), edi = mask, [D_A] = strength. Cell n spans the picture pixels
 ; from n x cell up to (n + 1) x cell.
+  cmp dword [D_CELL], 0x10000
+  jne bl_cells
+  ; one pixel per cell: rows and columns are clipped to the picture once; each row is blended
+  ; eight pixels at a time with SSE2 (lanes past the row masked off), except a last partial group
+  ; that would reach past the picture, which goes one pixel at a time
+  push esi
+  push ebx
+  movd xmm7, [D_A]
+  pshuflw xmm7, xmm7, 0
+  punpcklqdq xmm7, xmm7
+  pxor xmm6, xmm6
+  mov ebx, [edi]
+  mov [D_BK], ebx
+  ; columns: ebp = first, eax = count
+  mov eax, [D_PW]
+  sub eax, ecx
+  cmp eax, ebx
+  jle bf_c1
+  mov eax, ebx
+bf_c1:
+  xor ebp, ebp
+  test ecx, ecx
+  jns bf_c0
+  mov ebp, ecx
+  neg ebp
+bf_c0:
+  sub eax, ebp
+  jle bf_done
+  add ecx, ebp
+  ; groups of eight while they stay inside the picture, the rest one by one
+  lea ebx, [eax+7]
+  and ebx, -8
+  add ebx, ecx
+  cmp ebx, [D_PW]
+  jg bf_tail
+  mov [D_BCOLS], eax
+  mov dword [D_BY], 0
+  jmp bf_cols
+bf_tail:
+  mov ebx, eax
+  and ebx, 7
+  mov [D_BY], ebx
+  sub eax, ebx
+  mov [D_BCOLS], eax
+bf_cols:
+  ; rows: ebx = first, eax = count
+  mov eax, [edi+4]
+  mov ebx, [D_PH]
+  sub ebx, edx
+  cmp eax, ebx
+  jle bf_r1
+  mov eax, ebx
+bf_r1:
+  xor ebx, ebx
+  test edx, edx
+  jns bf_r0
+  mov ebx, edx
+  neg ebx
+bf_r0:
+  sub eax, ebx
+  jle bf_done
+  mov [D_BROWS], eax
+  add edx, ebx
+  ; esi = mask byte, edi = pixel of the first drawn row and column
+  imul ebx, [D_BK]
+  lea esi, [edi+20+ebx]
+  add esi, ebp
+  imul edx, edx, PITCH
+  mov edi, [D_BASE]
+  add edi, edx
+  lea edi, [edi+ecx*2]
+bf_row:
+  push esi
+  push edi
+  mov ecx, [D_BCOLS]
+bf_quad:
+  test ecx, ecx
+  jle bf_one
+  mov eax, [esi]
+  or eax, [esi+4]
+  jz bf_qnext
+  ; per channel: (ground x (32 - strength) + colour x strength) / 32, strength = coverage x
+  ; [D_A] / 1024; the constants at [D_XK]: +0 32, +16 blue mask, +32 green mask, +48 red mask,
+  ; +64 blue, +80 green, +96 red, +112 top bit, +128 red shift, +144 + 16 x (n - 1) n lanes
+  mov ebx, [D_XK]
+  movdqu xmm0, [edi]
+  movq xmm1, qword [esi]
+  punpcklbw xmm1, xmm6
+  psllw xmm1, 6
+  pmulhuw xmm1, xmm7
+  cmp ecx, 8
+  jge bf_qall
+  mov eax, ecx
+  shl eax, 4
+  pand xmm1, [ebx+eax+128]
+bf_qall:
+  movdqa xmm2, [ebx]
+  psubw xmm2, xmm1
+  movdqa xmm3, xmm0
+  pand xmm3, [ebx+16]
+  pmullw xmm3, xmm2
+  movdqa xmm4, [ebx+64]
+  pmullw xmm4, xmm1
+  paddw xmm3, xmm4
+  psrlw xmm3, 5
+  movdqa xmm4, xmm0
+  psrlw xmm4, 5
+  pand xmm4, [ebx+32]
+  pmullw xmm4, xmm2
+  movdqa xmm5, [ebx+80]
+  pmullw xmm5, xmm1
+  paddw xmm4, xmm5
+  psrlw xmm4, 5
+  psllw xmm4, 5
+  por xmm3, xmm4
+  movdqa xmm4, xmm0
+  psrlw xmm4, [ebx+128]
+  pand xmm4, [ebx+48]
+  pmullw xmm4, xmm2
+  movdqa xmm5, [ebx+96]
+  pmullw xmm5, xmm1
+  paddw xmm4, xmm5
+  psrlw xmm4, 5
+  psllw xmm4, [ebx+128]
+  por xmm3, xmm4
+  pand xmm0, [ebx+112]
+  por xmm3, xmm0
+  movdqu [edi], xmm3
+bf_qnext:
+  add esi, 8
+  add edi, 16
+  sub ecx, 8
+  jmp bf_quad
+bf_one:
+  mov ecx, [D_BY]
+  test ecx, ecx
+  jz bf_rend
+bf_px:
+  movzx eax, byte [esi]
+  inc esi
+  imul eax, [D_A]
+  shr eax, 10
+  jz bf_pnext
+  ; ground x (32 - strength) + colour x strength, per spread channel; the 555 top bit stays
+  movzx edx, word [edi]
+  mov ebp, edx
+  shl edx, 16
+  or edx, ebp
+  and edx, [D_MSPREAD]
+  mov ebx, 32
+  sub ebx, eax
+  imul edx, ebx
+  imul eax, [D_CSPREAD]
+  add edx, eax
+  shr edx, 5
+  and edx, [D_MSPREAD]
+  mov eax, edx
+  shr eax, 16
+  or edx, eax
+  and ebp, [D_ABIT]
+  or edx, ebp
+  mov [edi], dx
+bf_pnext:
+  add edi, 2
+  dec ecx
+  jnz bf_px
+bf_rend:
+  pop edi
+  pop esi
+  add esi, [D_BK]
+  add edi, PITCH
+  dec dword [D_BROWS]
+  jnz bf_row
+bf_done:
+  pop ebx
+  pop esi
+  ret
+bl_cells:
   push esi
   lea esi, [edi+20]
   imul ecx, [D_CELL]

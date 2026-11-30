@@ -108,6 +108,8 @@ value between the two; a single number works too.
   size change.
 - Density depends on the map area, so all resolutions look alike.
 - Particle shapes are drawn from these numbers when the weather is set. No image files are used.
+- Each particle's shape is blended into the map picture eight pixels at a time with SSE2 (a CPU
+  feature every Windows since 8 requires); only the slots of live particles are visited.
 - Storm motion does not repeat: gusts ease between lulls and random strengths every 2 to 6 s,
   and the eddy field's three waves change speed, and the turbulence its strength, every 4 to
   12 s (motion time, so faster at higher game speeds). Eddies lie on the map and move neighbouring particles together; an updraft rises at most
