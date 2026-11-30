@@ -18,9 +18,10 @@ sends one with `setWeather`. Without a plugin weather it patches nothing.
   pixel its screen pixel can be taken from, so the particle looks as at 100 %.
 - They move at (game speed / 50) ^ 0.43 times real time, kept within 0.3 to 3: normal at speed
   50, about half at 10, about double at 250. The game speed is the rate the game ticks at (1000
-  / its tick period in ms), also while a multiplayer game slows down to let others catch up.
-  Falling, wind, sway, gusts and eddies all follow it, and they keep moving at the last rate while
-  the game is paused. The weather states' dwell, fade and linger times and the particles' fades
+  / its tick period in ms), also while a multiplayer game slows down to let others catch up. With
+  Time Provider, which runs the ticks itself, it is the game speed setting: the single-player
+  one, or in multiplayer the synchronized one. Falling, wind, sway, gusts and eddies all follow
+  it, and they keep moving at the last rate while the game is paused. The weather states' dwell, fade and linger times and the particles' fades
   stay in real time, also at low frame rates.
 - They stay with the map: when the view scrolls, they keep their place on the ground, and the
   strip the view uncovers gets the particles of the strip it leaves, on both axes. A jump of the
@@ -120,10 +121,11 @@ value between the two; a single number works too.
 ## Game sites
 
 The map picture, the view's scroll position and the zoomed-out flag come from Map Render. Map
-Weather finds four more sites with `core.AOBScan`; each matches once in both 1.41 executables
+Weather finds more sites with `core.AOBScan`; each matches once in both 1.41 executables
 (Crusader `Stronghold Crusader.exe`, Extreme `Stronghold_Crusader_Extreme.exe`). If `music` is
-missing, the weather stays off with one ERROR. If `tick` or `pause` is missing, the particles move
-in real time with one ERROR. `attacks` is scanned only for a weather with `pressure.attacks`; if it is
+missing, the weather stays off with one ERROR. The game speed takes `pause` and `tick`, or with
+Time Provider `pause`, `speedRange` and `speed`; if one is missing, the particles move in real
+time with one ERROR. `attacks` is scanned only for a weather with `pressure.attacks`; if it is
 missing or its fields do not agree, attack pressure stays off with one ERROR and the weather runs
 without it. A Map Render without the view's position turns the weather off with one ERROR.
 
@@ -132,6 +134,8 @@ without it. A Map Render without the view's position turns the weather off with 
 | `music` | head of `handleBattleEndMusicTransition` (Crusader 0x47AF50, Extreme 0x47B120) | Read: the game mode. |
 | `tick` | `determineGameTicksToPerform`, after its tick period is set (0x487B53, 0x487C63) | Patched: the 6-byte `mov [..], edi` at +16 becomes a jump to code that stores `ecx`, the tick period in ms after the single-player speed or the multiplayer speed and its catch-up, and then runs the `mov`. |
 | `pause` | the game loop's pause check (0x57C6E1, 0x57CB0D) | Read: the pause flag (+2). |
+| `speedRange` | the game speed's range and value (0x491FD0, 0x492130) | Read, with Time Provider: the game mode (+1; 0 or 99 = single player) and the multiplayer game speed (+39). |
+| `speed` | a read of the single-player game speed (0x43416C, 0x4343AC) | Read, with Time Provider: the single-player game speed (+9). |
 | `attacks` | the AI's taunt to the player it attacks (0x4D07C0, 0x4D0A10) | Read: the local player (+45) and the players' data (+0x2300 at +30, +0x2BD8 at +70, which must agree). Per player 1..8 (0x39F4 bytes each): +0x2300 AI type, +0x2210 and +0x2244 (0 while the AI scheduler runs it), +0x2BA4 attack phase, +0x2BD8 attacked player. |
 
 ## Other modules
@@ -139,5 +143,7 @@ without it. A Map Render without the view's position turns the weather off with 
 - The layer only draws. It writes no game state and has its own random numbers, so games,
   multiplayer and replays stay in sync.
 - Time Provider (`timeprovider`) runs the game's ticks itself and ends `determineGameTicksToPerform`
-  before `tick`; it does not give the tick rate. With it active, Map Weather scans neither `tick`
-  nor `pause`, and the particles move in real time with one WARNING.
+  before `tick`; it does not give the tick rate. With it active, Map Weather neither scans nor
+  patches `tick` and follows the game speed setting instead, without a multiplayer game's
+  catch-up. Its other sites lie outside Time Provider's, and the bytes `tick` patches lie after
+  the ones Time Provider reads there.

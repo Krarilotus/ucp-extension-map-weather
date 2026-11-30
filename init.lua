@@ -33,6 +33,12 @@ local AOB = {
   tick = "8B 15 ? ? ? ? 8B 3D ? ? ? ? 2B D1 03 FA 89 3D ? ? ? ? 79 1D 8B C1 F7 D8",
   -- the game loop's pause check: the pause flag (+2)
   pause = "39 1D ? ? ? ? 75 3A B9 ? ? ? ? E8 ? ? ? ? 85 C0 75 2C B9 ? ? ? ? E8 ? ? ? ? 85 C0 74 1E",
+  -- the game speed's range and value: the game mode (+1; 0 or 99 = single player) and the
+  -- multiplayer game speed (+39)
+  speedRange = "A1 ? ? ? ? 85 C0 74 25 83 F8 63 74 20 8B 44 24 0C 8B 4C 24 10 8B 54 24 14 C7 00 14 00 00 "
+    .. "00 C7 01 5A 00 00 00 A1 ? ? ? ? 89 02 C3",
+  -- a read of the single-player game speed (+9)
+  speed = "8B 35 ? ? ? ? 57 8B 3D ? ? ? ? 3B F7 7D 1D 85 F6 74 19",
   -- the AI's taunt to the player it attacks: the players' data (+0x2300 at +30, +0x2BD8 at +70)
   -- and the local player (+45)
   attacks = "56 8B 74 24 08 56 B9 ? ? ? ? E8 ? ? ? ? 85 C0 74 58 8B C6 69 C0 F4 39 00 00 8B 88 ? ? ? ? 53 "
@@ -432,15 +438,23 @@ local function attackBias()
   return W.attacks[math.min(count, #W.attacks)]
 end
 
--- The motion speed for the rate the game ticks at (game speed 50 = a 20 ms period), kept while
--- the game is paused; real time before its first tick and without its sites.
-local lastPeriod, lastFactor = 0, 1
+-- The motion speed for the rate the game ticks at (1000 / the tick period in ms), or with Time
+-- Provider for the game speed setting of the game mode; kept while the game is paused, real time
+-- before the first tick and without the sites.
+local lastSpeed, lastFactor = 0, 1
 local function speedFactor()
   if not A.paused or u32(A.paused) ~= 0 then return lastFactor end
-  local p = u32(D + OFF.TICK)
-  if p ~= lastPeriod then
-    lastPeriod = p
-    lastFactor = p > 0 and math.max(0.3, math.min(3, (20 / p) ^ 0.43)) or 1
+  local v
+  if A.speed then
+    local mode = u32(A.mode)
+    v = s32((mode == 0 or mode == 99) and A.speed or A.mpSpeed)
+  else
+    local p = u32(D + OFF.TICK)
+    v = p > 0 and 1000 / p or 0
+  end
+  if v ~= lastSpeed then
+    lastSpeed = v
+    lastFactor = v > 0 and math.max(0.3, math.min(3, (v / 50) ^ 0.43)) or 1
   end
   return lastFactor
 end
@@ -613,11 +627,17 @@ buildMasks = function()
   masksBuilt = true
 end
 
--- The tick scheduler's hook site and the pause flag.
-local function bindSpeed()
-  local tick = scan("tick")
-  A.paused = u32(scan("pause") + 2)
-  A.tick = tick
+-- The pause flag and the tick scheduler's hook site, or with Time Provider (it runs the ticks
+-- itself and ends the scheduler before the site) the game speed settings and the game mode.
+local function bindSpeed(timeProvider)
+  local paused = u32(scan("pause") + 2)
+  if timeProvider then
+    local range = scan("speedRange")
+    A.mode, A.mpSpeed, A.speed = u32(range + 1), u32(range + 39), u32(scan("speed") + 9)
+  else
+    A.tick = scan("tick")
+  end
+  A.paused = paused
 end
 
 -- The players' data and the local player, bound only for a weather with attack states.
@@ -633,12 +653,10 @@ local function install()
   -- find everything first; nothing is patched before all of it was found
   local render = modules["map-render"]
   A.gamemode = u32(scan("music") + 1)
-  if modules.timeprovider then
-    log(WARNING, "Map Weather: Time Provider runs the game ticks and does not give their rate; the particles ignore the game speed")
-  else
-    local ok, err = pcall(bindSpeed)
-    if not ok then log(ERROR, "Map Weather: the particles ignore the game speed: " .. tostring(err)) end
-  end
+  local timeProvider = modules.timeprovider ~= nil
+  if timeProvider then log(INFO, "Map Weather: Time Provider runs the game ticks; the particles follow the game speed setting") end
+  local found, err = pcall(bindSpeed, timeProvider)
+  if not found then log(ERROR, "Map Weather: the particles ignore the game speed: " .. tostring(err)) end
   if #W.attacks > 0 then
     local ok, err = pcall(bindAttacks)
     if not ok then log(ERROR, "Map Weather: attack pressure is off: " .. tostring(err)) end
