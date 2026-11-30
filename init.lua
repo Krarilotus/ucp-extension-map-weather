@@ -10,6 +10,8 @@
 --     bigger particles); when it shrinks the picture, they keep their screen size.
 --   * The particles move in real time: they keep falling while the game is paused and do not
 --     follow the game speed. The weather state steps in lua every 100 ms.
+--   * Storm motion (gust, turbulence, lift) comes from the wall clock and fixed waves: no random
+--     numbers. Without it in the weather, the particle code is assembled without it.
 --   * Pressure is the game's own battle music state: battle music on (the state that switches
 --     the music to the battle tune) and its "large army" level.
 --   * The map editor gets no weather.
@@ -27,7 +29,7 @@ local AOB = {
 }
 
 local OFF = templates.OFF
-local MAX_PARTICLES = 8192
+local MAX_PARTICLES = 16384
 -- the map surface: 4056 pixels per row, at least 2076 rows
 local SURF_W, SURF_ROWS = 4056, 2076
 local MAX_STATES = 16
@@ -113,7 +115,8 @@ local function readSpec(spec)
     typeError("weather", "a table")
     return nil, typeErrors, warnings
   end
-  known({ particles = true, states = true, start = true, pressure = true, windChange = true, windEase = true })(spec, "weather")
+  known({ particles = true, states = true, start = true, pressure = true, windChange = true, windEase = true,
+    motionStart = true })(spec, "weather")
 
   local p = tab(spec, "particles", "particles") or {}
   known({ color = true, per = true, max = true, layers = true })(p, "particles")
@@ -156,7 +159,8 @@ local function readSpec(spec)
 
   local states = tab(spec, "states", "states") or {}
   local knownState = known({ name = true, density = true, speed = true, size = true, wind = true,
-    dwell = true, fade = true, fadeOut = true, cooldown = true, next = true })
+    dwell = true, fade = true, fadeOut = true, cooldown = true, next = true, gust = true,
+    turbulence = true, lift = true })
   for i, s in ipairs(states) do
     local path = "states[" .. i .. "]"
     if i > MAX_STATES then
@@ -177,6 +181,9 @@ local function readSpec(spec)
         speed = num(s, "speed", 0, 4, 1, path .. ".speed"),
         size = num(s, "size", 0.25, 4, 1, path .. ".size"),
         wind = num(s, "wind", 0, 10, 0, path .. ".wind"),
+        gust = num(s, "gust", 0, 4, 0, path .. ".gust"),
+        turbulence = num(s, "turbulence", 0, 2, 0, path .. ".turbulence"),
+        lift = num(s, "lift", 0, 1, 0, path .. ".lift"),
         cooldown = num(s, "cooldown", 0, 86400, 0, path .. ".cooldown"),
         nextRaw = tab(s, "next", path .. ".next", true) or {},
         path = path,
@@ -188,6 +195,7 @@ local function readSpec(spec)
       end
       out.states[#out.states + 1] = st
       out.byName[st.name] = st
+      if st.gust > 0 or st.turbulence > 0 or st.lift > 0 then out.storm = true end
     end
   end
 
@@ -225,6 +233,7 @@ local function readSpec(spec)
   out.lingerLo, out.lingerHi = range(pr, "linger", 0, 3600, 0, "pressure.linger")
   out.windChangeLo, out.windChangeHi = range(spec, "windChange", 1, 3600, 30, "windChange")
   out.windEase = num(spec, "windEase", 0.1, 60, 3, "windEase")
+  out.motionStart = num(spec, "motionStart", 0, 0.99, 0, "motionStart")
 
   if #out.layers == 0 then warn("particles.layers has no layer") end
   if #out.states == 0 then warn("states has no state") end
@@ -262,7 +271,8 @@ end
 local S = {}            -- the running weather
 
 local function params(st)
-  return { density = st.density, speed = st.speed, size = st.size, wind = st.wind }
+  return { density = st.density, speed = st.speed, size = st.size, wind = st.wind, gust = st.gust,
+    turbulence = st.turbulence, lift = st.lift }
 end
 
 local function current(t)
@@ -314,7 +324,8 @@ end
 local function restart(t)
   S.entered = {}
   S.shown = nil
-  S.from = { density = 0, speed = W.start.speed, size = W.start.size, wind = 0 }
+  S.from = { density = 0, speed = W.start.speed, size = W.start.size, wind = 0, gust = 0,
+    turbulence = 0, lift = 0 }
   S.to = S.from
   S.fadeStart, S.fadeTime = t, 0
   S.pressure, S.pressureEnd = nil, nil
@@ -377,8 +388,24 @@ local function step()
   w32(D + OFF.CEND, PARTS + count * templates.PART_SIZE)
   w32(D + OFF.SPEED, fix(c.speed))
   w32(D + OFF.SIZE, fix(c.size))
+  local wind = c.wind * dir
+  if W.storm then
+    -- storm motion grows from 0 at motionStart to full at density 1
+    local m = 1
+    if W.motionStart > 0 then m = smooth((c.density - W.motionStart) / (1 - W.motionStart)) end
+    local gust, turbulence, lift = c.gust * m, c.turbulence * m, c.lift * m
+    -- gust envelope 0..1: two slow waves (9.4 s and 6.1 s), negative half cut off
+    local g = math.max(0, (math.sin(t * 2 * math.pi / 9.4) + math.sin(t * 2 * math.pi / 6.1)) / 2)
+    -- gusts blow in the wind's direction, easing through zero when it turns
+    wind = wind + gust * math.max(-1, math.min(1, 4 * dir)) * g
+    w32(D + OFF.TURB, fix(turbulence * 0.06))
+    -- the share of the fall an updraft of strength 1 takes away: up to 1.125, so a particle
+    -- rises at most at 1/8 of its fall speed
+    w32(D + OFF.LIFT, fix(1.125 * lift * (0.65 + 0.35 * g)))
+    w32(D + OFF.MOVE, (turbulence > 0 or lift > 0) and 1 or 0)
+  end
   -- px per 1/60 s to px per ms
-  w32(D + OFF.WIND, fix(c.wind * dir * 0.06))
+  w32(D + OFF.WIND, fix(wind * 0.06))
 end
 
 local function safeStep()
@@ -514,7 +541,7 @@ local function install()
     SURF_W = SURF_W, SURF_ROWS = SURF_ROWS,
     PARTS = PARTS, PARTS_DW = W.max * templates.PART_SIZE // 4, SINE = sine, PAD = pad,
     LAYER_SIZE = templates.LAYER_SIZE, MASK_MAX = templates.MASK_MAX, LIFE = templates.LIFE,
-    CORE = corePixel,
+    CORE = corePixel, STORM = W.storm and 1 or 0,
   }
   for name, o in pairs(OFF) do values["D_" .. name] = D + o end
   -- each script gets only the values it uses (every name takes some of FASM's fixed 64 KB)

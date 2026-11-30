@@ -41,7 +41,7 @@ value between the two; a single number works too.
   particles = {
     color = { 255, 255, 255 },     -- r, g, b
     per = 400,                     -- map pixels per particle at density 1 (50..1000000)
-    max = 3000,                    -- at most this many particles (1..8192)
+    max = 3000,                    -- at most this many particles (1..16384)
     layers = {                     -- 1 to 4 depth layers
       { share = 60,                -- how often a particle is in this layer (relative)
         size = { 1, 1.5 },         -- width in pixels (1..16), a random one per particle
@@ -64,9 +64,13 @@ value between the two; a single number works too.
       fadeOut = { 10, 15 },        -- optional: cross-fade time out of this state
       cooldown = 0,                -- optional: least time between two entries by chance
       next = { calm = 0.5, strong = 0.5 } },  -- weights of the next state
-    { name = "strong", density = 1, dwell = 60, fade = 5, cooldown = 600, next = { light = 1 } },
+    { name = "strong", density = 1, dwell = 60, fade = 5, cooldown = 600, next = { light = 1 },
+      gust = 1.5,                  -- optional storm motion, 0 by default: gusts along the wind (0..4)
+      turbulence = 0.6,            -- eddies that push nearby particles sideways together (0..2)
+      lift = 1 },                  -- updrafts that slow the fall, briefly lifting at the peaks (0..1)
   },
   start = "light",                 -- state at the start of a map (fades in from nothing)
+  motionStart = 0.5,               -- storm motion grows from this density to density 1 (0..0.99)
   pressure = {                     -- the game's battle music (all optional)
     battle = "light",              -- at least this state while battle music plays
     large = "strong",              -- the same when the game rates the enemy army as large
@@ -78,10 +82,14 @@ value between the two; a single number works too.
 ```
 
 - The shown state is the stronger one of the drifting state and the pressure state.
-- A cross-fade changes density, speed, size and wind together. Particles above the new count
-  fade out over about a second, new ones fade in, and every particle follows the size change.
+- A cross-fade changes density, speed, size, wind and storm motion together. Particles above
+  the new count fade out over about a second, new ones fade in, and every particle follows the
+  size change.
 - Density depends on the map area, so all resolutions look alike.
 - Particle shapes are drawn from these numbers when the weather is set. No image files are used.
+- Storm motion follows the clock and fixed waves, not random numbers. Gusts come and go over
+  several seconds; eddies move neighbouring particles together; an updraft rises at most at
+  1/8 of the particle's fall speed. With `motionStart` 0 it follows the state's values alone.
 
 ## Game sites
 

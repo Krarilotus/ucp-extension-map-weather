@@ -13,9 +13,12 @@ T.OFF = {
   PW = 0x5C, PH = 0x60, FAC = 0x64, ADD = 0x68, CELL = 0x6C, PLACE = 0x70,
   BX = 0x74, BY = 0x78, BYEND = 0x7C, BXEND = 0x80, BCOLS = 0x84, BROWS = 0x88, BK = 0x8C,
   L = 0x90, T = 0x94, CA = 0x98, PX = 0x9C, PY = 0xA0,
+  TURB = 0xA4, LIFT = 0xA8, MOVE = 0xAC, P1 = 0xB0, P2 = 0xB4, P3 = 0xB8,
   LAYERS = 0xC0,
 }
 T.DATA_SIZE = 0x1C0
+-- storm motion: +TURB turbulence (16.16 px per ms), +LIFT updraft share of the fall (16.16),
+-- +MOVE 1 while either is above 0, +P1..+P3 the field's wave phases this frame (1/256 turns)
 -- one layer: +0 share bound (of 65536), +4 lowest fall speed, +8 fall speed range
 -- (16.16 px per ms), +12 sway (px), +16 sway speed (1/65536 turns per ms), +20 wind factor
 -- (16.16), +24 alpha (0..1024), +28 mask table, +32 smallest width, +36 width range (16.16 px)
@@ -191,9 +194,27 @@ vw_ret:
   ret
 ]]
 
--- Moves, fades and respawns every particle in screen pixels; T.show draws each.
+-- Moves, fades and respawns every particle in screen pixels; T.show draws each. With STORM,
+-- particles move through an eddy field while [D_MOVE] is set: three waves of the sine table
+-- (512 px across, 512 px down, 1024 px along the diagonal), moving with periods of 5.9, 4.0 and
+-- 3.2 s. Across: turbulence x (3 x down wave + diagonal) / 4 joins the wind. Up: the fall is
+-- scaled by 1 - lift x (3 x across wave + diagonal) / 4, from 16 px above the picture.
 T.particles = [[
   mov esi, PARTS
+if STORM
+  cmp dword [D_MOVE], 0
+  je pt_loop
+  mov eax, [D_TIME]
+  imul ecx, eax, 179
+  shr ecx, 12
+  mov [D_P1], ecx
+  imul ecx, eax, 263
+  shr ecx, 12
+  mov [D_P2], ecx
+  imul ecx, eax, 331
+  shr ecx, 12
+  mov [D_P3], ecx
+end if
 pt_loop:
   cmp esi, [D_CEND]
   jae pt_ret
@@ -220,6 +241,10 @@ pt_out:
   mov eax, ecx
 pt_life:
   mov [esi+24], eax
+if STORM
+  cmp dword [D_MOVE], 0
+  jne pt_storm
+end if
   mov eax, [esi+8]
   imul eax, [D_DT]
   imul dword [D_SPEED]
@@ -231,6 +256,7 @@ pt_life:
   shrd eax, edx, 16
   imul eax, [D_DT]
   add [esi], eax
+pt_wrap:
   mov eax, [esi]
   sar eax, 16
   cmp eax, -16
@@ -269,6 +295,63 @@ pt_next:
   jmp pt_loop
 pt_ret:
   ret
+if STORM
+pt_storm:
+  ; x and y in px; ebx = diagonal wave
+  mov ecx, [esi]
+  sar ecx, 16
+  mov ebp, [esi+4]
+  sar ebp, 16
+  lea ebx, [ecx+ebp]
+  sar ebx, 2
+  add ebx, [D_P3]
+  and ebx, 0xFF
+  mov ebx, [SINE+ebx*4]
+  ; ecx = upward strength
+  sar ecx, 1
+  add ecx, [D_P1]
+  and ecx, 0xFF
+  mov ecx, [SINE+ecx*4]
+  lea ecx, [ecx+ecx*2]
+  add ecx, ebx
+  sar ecx, 2
+  ; edi = sideways strength
+  mov edi, ebp
+  sar edi, 1
+  add edi, [D_P2]
+  and edi, 0xFF
+  mov edi, [SINE+edi*4]
+  lea edi, [edi+edi*2]
+  add edi, ebx
+  sar edi, 2
+  ; fall x (1 - lift x upward strength)
+  mov ebx, 0x10000
+  cmp ebp, -16
+  jl pt_sfall
+  mov eax, [D_LIFT]
+  imul ecx
+  shrd eax, edx, 16
+  sub ebx, eax
+pt_sfall:
+  mov eax, [esi+8]
+  imul eax, [D_DT]
+  imul dword [D_SPEED]
+  shrd eax, edx, 16
+  imul ebx
+  shrd eax, edx, 16
+  add [esi+4], eax
+  ; (wind + turbulence x sideways strength) x layer wind factor
+  mov eax, [D_TURB]
+  imul edi
+  shrd eax, edx, 16
+  add eax, [D_WIND]
+  mov edi, [esi+16]
+  imul dword [edi+20]
+  shrd eax, edx, 16
+  imul eax, [D_DT]
+  add [esi], eax
+  jmp pt_wrap
+end if
 ]]
 
 -- Draws the particle in slot esi. Its size follows the world on the screen where it is enlarged
