@@ -11,6 +11,8 @@
 --   * The particles move at (game speed / 50) ^ 0.43 times real time, 0.3 to 3: normal at 50,
 --     half at 10, double at 250. They keep falling at that speed while the game is paused. The
 --     weather state steps in lua every 100 ms and its dwell, fade and linger times are real time.
+--     A gap of more than 5 s between steps (the game window was away) does not count, so the
+--     weather and the particles go on as they were. A new game or a loaded save starts it again.
 --   * The particles stay with the map when the view scrolls. Density and wind vary slightly with
 --     the view's place on the map (`variation`).
 --   * Gusts and the speeds of the eddy field drift slowly between random values of the module's
@@ -26,7 +28,7 @@ local templates = require("templates")
 local M = {}
 
 local AOB = {
-  -- head of handleBattleEndMusicTransition: the game mode
+  -- head of handleBattleEndMusicTransition: the game mode (GameCore +0x68)
   music = "A1 ? ? ? ? 56 57 BF 01 00 00 00 3B C7 8B F1 0F 84 ? ? ? ? 83 F8 06 0F 84 ? ? ? ? 83 3D ? ? ? ? 05",
   -- determineGameTicksToPerform, after the tick rate is set (with the multiplayer catch-up): ecx is
   -- the tick period in ms; the 6-byte `mov [..], edi` at +16 is hooked
@@ -55,6 +57,10 @@ local MAX_STATES = 16
 -- +0x2BD8 the player it attacks
 local PLAYER_SIZE = 0x39F4
 local AI_TYPE, AI_OUT1, AI_OUT2, ATTACK_PHASE, ATTACK_TARGET = 0x2300, 0x2210, 0x2244, 0x2BA4, 0x2BD8
+-- from the game mode (GameCore +0x68): the game's tick count (GameCore +0x98; a new game sets it
+-- back) and the tick count at the last map or save load (GameCore +0xA0; written only by the
+-- loader)
+local TICKS, LOADED = 0x98 - 0x68, 0xA0 - 0x68
 -- world pixels of one cell of the map variation field
 local FIELD_CELL = 2048
 
@@ -463,16 +469,23 @@ local buildMasks
 
 local function step()
   if not masksBuilt then buildMasks() end
-  local t = u32(D + OFF.NOW) / 1000
-  if S.last == nil or t - S.last > 5 or t < S.last then
+  -- weather time: real time without gaps of more than 5 s
+  local now = u32(D + OFF.NOW) / 1000
+  local gap = S.last and now - S.last or 0
+  if gap < 0 or gap > 5 then gap = 0 end
+  S.last = now
+  local t = (S.time or 0) + gap
+  S.time = t
+  local loaded, ticks = u32(A.gamemode + LOADED), u32(A.gamemode + TICKS)
+  if loaded ~= S.loaded or ticks < S.ticks then
+    S.loaded = loaded
     restart(t)
-    S.last = t
   end
+  S.ticks = ticks
   local f = speedFactor()
   w32(D + OFF.SPD, fix(f))
   -- storm motion runs on motion time
-  S.clock = S.clock + (t - S.last) * f
-  S.last = t
+  S.clock = S.clock + gap * f
 
   -- the bias rises at once and falls after the linger time; the current state's remaining dwell
   -- follows it
