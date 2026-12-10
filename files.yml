@@ -2,5 +2,6 @@ files:
 - src: definition.yml
 - src: init.lua
 - src: templates.lua
+- src: png.lua
 - src: locale
 - src: LICENSE

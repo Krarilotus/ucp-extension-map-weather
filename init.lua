@@ -4,12 +4,12 @@
 -- plugin supplies with setWeather (format: README.md). Without a plugin weather the module
 -- patches nothing.
 --
---   * The particles are a Map Render layer: drawn on the map picture after the map, below the
+--   * Everything is a Map Render screen layer: drawn on the screen after the map, below the
 --     overlays drawn after it, the screen texts and chat, the menus and the HUD. They never take
 --     input. When a zoom module enlarges the picture, they are enlarged with the world (fewer,
 --     bigger particles); when it shrinks the picture, they keep their screen size.
 --   * The particles move at (game speed / 50) ^ 0.43 times real time, 0.3 to 3: normal at 50,
---     half at 10, double at 250. They keep falling at that speed while the game is paused. The
+--     half at 10, double at 250. While the game is paused the whole weather waits. The
 --     weather state steps in lua every 100 ms and its dwell, fade and linger times are real time.
 --     A gap of more than 5 s between steps (the game window was away) does not count, so the
 --     weather and the particles go on as they were. A new game or a loaded save starts it again.
@@ -21,19 +21,34 @@
 --   * Pressure is the number of enemy lords attacking the local player, from the moment their
 --     army sets out (AI attack phase 3) until it turns back (phase 7 and later). It tilts the
 --     drift between states towards stronger ones; it never forces a state.
---   * The map editor gets no weather.
+--   * Sheets are textures from the plugin that tile the map (fog, clouds, dust): each state sets
+--     their strength, the wind and their drift move them, a depth makes them slide over the
+--     ground as the view scrolls, and a zoom range can fade them in or out. Lightning flashes the
+--     map toward a colour at random times a state sets. Both are a Map Render screen layer: drawn
+--     over the particles after a zoom module resampled the picture, so they cost one screen at
+--     every zoom.
+--   * The map editor gets no weather, unless its test panel (editor.lua, top right) plays it.
 
 local templates = require("templates")
 
 local M = {}
 
 local AOB = {
+  -- the entity slot search: the most entities (+12: 3000, 6000 in Extreme)
+  entityMax = "53 55 8B D9 56 8B 73 08 33 ED 81 FE ? ? ? ? 7D 2F 8B C6 69 C0 E8 00 00 00 8D 44 18 3C "
+    .. "8B FF 66 39 28 74 1C 81 FE ? ? ? ? 0F 8D BF 00 00 00",
+  -- handleMenuElementsCallbacks: the mouse (MouseState, +0x1A after B9; +0x10, +0x14 its x, y,
+  -- +0x34 a left click this frame)
+  menuMouse = "8B 56 10 8B 46 4C 8B 4E 0C 52 8B 50 08 03 56 08 8B 40 04 03 46 04 51 52 50 B9 ? ? ? ? E8",
   -- head of handleBattleEndMusicTransition: the game mode (GameCore +0x68)
   music = "A1 ? ? ? ? 56 57 BF 01 00 00 00 3B C7 8B F1 0F 84 ? ? ? ? 83 F8 06 0F 84 ? ? ? ? 83 3D ? ? ? ? 05",
   -- determineGameTicksToPerform, after the tick rate is set (with the multiplayer catch-up): ecx is
   -- the tick period in ms; the 6-byte `mov [..], edi` at +16 is hooked
   tick = "8B 15 ? ? ? ? 8B 3D ? ? ? ? 2B D1 03 FA 89 3D ? ? ? ? 79 1D 8B C1 F7 D8",
   -- the game loop's pause check: the pause flag (+2)
+  -- a modal dialog check: the open dialog's id (+2, -1 for none; 5 the pause menu)
+  modal = "83 3D ? ? ? ? FF 0F 85 ? ? ? ? 83 3D ? ? ? ? 00 C7 05 ? ? ? ? 00 00 00 00 0F 85 ? ? ? ? "
+    .. "A1 ? ? ? ? 3B 05 ? ? ? ? 0F 85 ? ? ? ?",
   pause = "39 1D ? ? ? ? 75 3A B9 ? ? ? ? E8 ? ? ? ? 85 C0 75 2C B9 ? ? ? ? E8 ? ? ? ? 85 C0 74 1E",
   -- the game speed's range and value: the game mode (+1; 0 or 99 = single player) and the
   -- multiplayer game speed (+39)
@@ -45,6 +60,46 @@ local AOB = {
   -- and the local player (+45)
   attacks = "56 8B 74 24 08 56 B9 ? ? ? ? E8 ? ? ? ? 85 C0 74 58 8B C6 69 C0 F4 39 00 00 8B 88 ? ? ? ? 53 "
     .. "8B 1C B5 ? ? ? ? 57 8B 3D ? ? ? ? 33 D2 83 E9 01 3B 1C BD ? ? ? ? 75 05 BA 17 00 00 00 39 B8 ? ? ? ?",
+  -- renderMinimapTileColors: the tiles' logic layer (+3)
+  layers = "8B 14 8D ? ? ? ? F6 C2 30 0F BE 99 ? ? ? ? 0F BF 04 4D ? ? ? ? 0F B6 B1 ? ? ? ? "
+    .. "0F B6 89 ? ? ? ? 74",
+  -- renderMap: a tile is drawn lifted by table[its height]: the heights (+10) and the table (+17)
+  lift = "83 7C 24 24 00 75 ? 0F B6 95 ? ? ? ? 8B 04 95 ? ? ? ? A3 ? ? ? ? EB",
+  -- recountActiveFires: the fire counter (+11), the entities' +0x10 (+0 highest entity + 1,
+  -- +0x14 the entities, 0xE8 bytes each, from entity 0)
+  fires = "55 57 8B E9 BF 01 00 00 00 C7 05 ? ? ? ? 00 00 00 00 39 7D 04 7E ? 53 8D 85 24 01 00 00 "
+    .. "8D 57 08 56 0F B7 08 66 85 C9 74 ? 66 83 F9 02 75 ? 66 39 50 02 75 ? 0F B7 48 04 8B 70 24",
+  -- UpdateTunneler: the building standing on each tile, a word per tile (movzx ecx, word
+  -- [eax*2 + buildingIdTileMap] at +0x8E3, its address at +0x8E7)
+  buildings = "51 8B 0D ? ? ? ? 8B C1 69 C0 90 04 00 00 53 55 0F BF A8 ? ? ? ? 56 57 8B FD 69 FF F4 39 "
+    .. "00 00 BA 01 00 00 00 01 97 ? ? ? ? 01 97 ? ? ? ? 33 DB",
+  -- the game's sound manager: its object (+3)
+  soundManager = "6A 01 B9 ? ? ? ? E8 ? ? ? ? 85 C0 0F 85 ? ? ? ? 8B 4C 24 04 56 8D 34 C9",
+  -- its sample volume: the effects volume field (+0x30, 0..100) and the Miles imports
+  -- AIL_set_sample_volume (+0x5A) and AIL_set_sample_loop_count (+0x8B)
+  soundVolume = "56 8B F1 83 7E 08 00 0F 84 ? ? ? ? 57 8B 7C 24 0C 83 BC BE ? ? ? ? 00 7C ? 8B 8C BE "
+    .. "? ? ? ? 8B 44 24 10 89 84 8E ? ? ? ? 8B 8E ? ? ? ? 0F AF C8 B8 1F 85 EB 51 F7 E9 8B 8C BE ? ? ? ? "
+    .. "C1 FA 05 8B C2 C1 E8 1F 03 C2 8B 94 8E ? ? ? ? 50 52 FF 15 ? ? ? ? 8B 44 24 14 8B 8C BE ? ? ? ? "
+    .. "8B 94 8E ? ? ? ? 50 52 FF 15 ? ? ? ? 8B 84 BE ? ? ? ? 8B 8C 86 ? ? ? ? 6A 01 51 FF 15",
+  -- its sample start: AIL_set_named_sample_file (+0x3F) and AIL_start_sample (+0x59)
+  soundFile = "56 8B F1 83 7E 08 00 74 ? 83 3E 00 74 ? 57 8B 7C 24 0C 8B 84 BE ? ? ? ? 85 C0 7C ? 8B 8C BE "
+    .. "? ? ? ? 8B 94 BE ? ? ? ? 8B 84 86 ? ? ? ? 6A 00 51 52 68 ? ? ? ? 50 FF 15 ? ? ? ? 8B 8C BE ? ? ? ? "
+    .. "8B 94 8E ? ? ? ? 5F 5E 89 54 24 04 FF 25",
+  -- its sample status: AIL_sample_status (+0x29)
+  soundStatus = "56 8B F1 83 7E 08 00 75 06 33 C0 5E C2 04 00 57 8B 7C 24 0C 8B 84 BE ? ? ? ? 85 C0 7C ? "
+    .. "8B 84 86 ? ? ? ? 50 FF 15",
+  -- its start-up: AIL_allocate_sample_handle (+0x0F); the digital driver is the manager's +4
+  soundAlloc = "8B 03 50 B9 ? ? ? ? E8 ? ? ? ? 8B 2D ? ? ? ? 89 7E 20 89 7E 24 89 7E 28 89 7E 2C 89 7E 30 "
+    .. "8D BE ? ? ? ? C7 44 24 10 20 00 00 00 8B 0B 51 FF D5",
+  -- the start-up keeps the driver at the manager's +4 (lea ebx, [esi+4])
+  soundDriver = "33 FF 57 8D 5E 04 BD 01 00 00 00 53",
+  -- focusOnTile: the map's orientation (+1; 0, 2, 4 or 6)
+  orientation = "A1 ? ? ? ? 85 C0 53 55 56 57 8B E9 BF 08 00 00 00 74 22 83 F8 06 75 07 BF 18 3A 01 00 "
+    .. "EB 16 83 F8 04 75 07 BF 28 74 02 00",
+  -- updateWind: every 32 wind steps the next of 40 strengths (0 still, 1 sway, 2 strong) from a
+  -- table (+0x43) that trees and flags take their sway from
+  wind = "83 81 ? ? ? ? 01 8B 81 ? ? ? ? 83 F8 02 7C ? 57 33 FF 83 81 ? ? ? ? FF 89 B9 ? ? ? ? "
+    .. "89 B9 ? ? ? ? 89 B9 ? ? ? ? 79 ? 8B 91 ? ? ? ? C7 81 ? ? ? ? 20 00 00 00 8B 04 95",
 }
 
 local OFF = templates.OFF
@@ -143,21 +198,180 @@ local function readSpec(spec)
     return nil, typeErrors, warnings
   end
   known({ particles = true, states = true, start = true, pressure = true, windChange = true, windEase = true,
-    motionStart = true, variation = true })(spec, "weather")
+    motionStart = true, variation = true, sheets = true, lightning = true, lens = true,
+    sounds = true, smoke = true, heat = true })(spec, "weather")
+
+  local function color3(t, path)
+    t = t or {}
+    return { num(t, 1, 0, 255, 255, path .. "[1]"), num(t, 2, 0, 255, 255, path .. "[2]"),
+      num(t, 3, 0, 255, 255, path .. "[3]") }
+  end
+
+  out.sheets, out.sheetByName = {}, {}
+  local knownSheet = known({ name = true, image = true, color = true, alpha = true, texel = true,
+    depth = true, wind = true, drift = true, zoom = true, terrain = true, dark = true, cover = true,
+    blend = true })
+  local knownTerrain = known({ wet = true, near = true, high = true, dunes = true })
+  for i, s in ipairs(tab(spec, "sheets", "sheets", true) or {}) do
+    local path = "sheets[" .. i .. "]"
+    if i > templates.MAX_SHEETS then
+      warn(path .. ": at most " .. templates.MAX_SHEETS .. " sheets")
+      break
+    end
+    if type(s) ~= "table" then
+      typeError(path, "a table")
+    elseif type(s.name) ~= "string" then
+      typeError(path .. ".name", "a string")
+    elseif type(s.image) ~= "string" then
+      typeError(path .. ".image", "a file path")
+    elseif out.sheetByName[s.name] then
+      warn(path .. ": the name " .. s.name .. " is used twice")
+    else
+      knownSheet(s, path)
+      local drift = tab(s, "drift", path .. ".drift", true) or {}
+      local sh = {
+        name = s.name, image = s.image, index = #out.sheets + 1,
+        color = color3(tab(s, "color", path .. ".color", true), path .. ".color"),
+        alpha = num(s, "alpha", 0, 1, 0.3, path .. ".alpha"),
+        texel = num(s, "texel", 1, 32, 4, path .. ".texel"),
+        depth = num(s, "depth", 0, 4, 1, path .. ".depth"),
+        wind = num(s, "wind", 0, 4, 1, path .. ".wind"),
+        driftX = num(drift, 1, -20, 20, 0, path .. ".drift[1]"),
+        driftY = num(drift, 2, -20, 20, 0, path .. ".drift[2]"),
+      }
+      sh.cover = num(s, "cover", 0, 4, 0, path .. ".cover")
+      if s.blend ~= nil and s.blend ~= "mix" and s.blend ~= "brighten" then
+        warn(path .. ".blend: \"mix\" or \"brighten\"; mixed")
+      end
+      sh.brighten = s.blend == "brighten"
+      if s.dark ~= nil then sh.dark = color3(tab(s, "dark", path .. ".dark", true), path .. ".dark") end
+      local z = tab(s, "zoom", path .. ".zoom", true)
+      if z then
+        sh.zoomFull = num(z, 1, 0.1, 8, 0.5, path .. ".zoom[1]")
+        sh.zoomNone = num(z, 2, 0.1, 8, 1, path .. ".zoom[2]")
+        if math.abs(sh.zoomFull - sh.zoomNone) < 0.05 then
+          warn(path .. ".zoom: its two zooms must be at least 0.05 apart")
+          sh.zoomNone = sh.zoomFull + 0.05
+        end
+      end
+      local tr = tab(s, "terrain", path .. ".terrain", true)
+      if tr then
+        knownTerrain(tr, path .. ".terrain")
+        sh.terrain = {
+          wet = num(tr, "wet", 0, 4, 1, path .. ".terrain.wet"),
+          dunes = num(tr, "dunes", 0, 8, 1, path .. ".terrain.dunes"),
+          near = num(tr, "near", 0, 16, 3, path .. ".terrain.near"),
+        }
+        sh.terrain.highLo, sh.terrain.highHi = range(tr, "high", 0, 255, 255, path .. ".terrain.high")
+        if sh.terrain.highHi - sh.terrain.highLo < 1 then sh.terrain.highHi = sh.terrain.highLo + 1 end
+        out.terrain = true
+      end
+      out.sheets[#out.sheets + 1] = sh
+      out.sheetByName[sh.name] = sh
+    end
+  end
+  -- sounds: looped WAV files, louder zoomed in
+  out.sounds, out.soundByName = {}, {}
+  local knownSound = known({ name = true, file = true, volume = true, zoom = true, far = true })
+  for i, so in ipairs(tab(spec, "sounds", "sounds", true) or {}) do
+    local path = "sounds[" .. i .. "]"
+    if i > 4 then
+      warn(path .. ": at most 4 sounds")
+      break
+    end
+    if type(so) ~= "table" then
+      typeError(path, "a table")
+    elseif type(so.name) ~= "string" then
+      typeError(path .. ".name", "a string")
+    elseif type(so.file) ~= "string" and (type(so.file) ~= "table" or #so.file == 0) then
+      typeError(path .. ".file", "a path or a list of paths")
+    elseif out.soundByName[so.name] then
+      warn(path .. ": the name " .. so.name .. " is used twice")
+    else
+      knownSound(so, path)
+      local files = type(so.file) == "table" and so.file or { so.file }
+      for k, f in ipairs(files) do
+        if type(f) ~= "string" then typeError(path .. ".file[" .. k .. "]", "a path") end
+      end
+      local o = { name = so.name, files = files, index = #out.sounds + 1,
+        volume = num(so, "volume", 0, 1, 0.6, path .. ".volume"),
+        far = num(so, "far", 0, 1, 0.3, path .. ".far") }
+      o.zoomLo, o.zoomHi = range(so, "zoom", 0.1, 8, 1, path .. ".zoom")
+      out.sounds[#out.sounds + 1] = o
+      out.soundByName[o.name] = o
+    end
+  end
+  local smoke = tab(spec, "smoke", "smoke", true)
+  if smoke then
+    known({ color = true, alpha = true, rate = true, height = true, max = true,
+      sprite = true })(smoke, "smoke")
+    if smoke.sprite ~= nil and type(smoke.sprite) ~= "string" then
+      typeError("smoke.sprite", "a path")
+    end
+    out.smoke = {
+      color = color3(tab(smoke, "color", "smoke.color", true), "smoke.color"),
+      sprite = type(smoke.sprite) == "string" and smoke.sprite or nil,
+      alpha = num(smoke, "alpha", 0, 1, 0.4, "smoke.alpha"),
+      rate = num(smoke, "rate", 0.1, 10, 1, "smoke.rate"),
+      height = num(smoke, "height", 0.2, 5, 1, "smoke.height"),
+      max = math.floor(num(smoke, "max", 8, templates.SMOKE_MAX, 256, "smoke.max")),
+    }
+  end
+  local lens = tab(spec, "lens", "lens", true)
+  if lens then
+    known({ size = true, max = true, rate = true, slide = true, speed = true, life = true,
+      alpha = true, fine = true })(lens, "lens")
+    local L = {
+      max = math.floor(num(lens, "max", 1, templates.MAX_DROPS, 32, "lens.max")),
+      rate = num(lens, "rate", 0, 60, 3, "lens.rate"),
+      slide = num(lens, "slide", 0, 1, 0.5, "lens.slide"),
+      alpha = num(lens, "alpha", 0, 1, 1, "lens.alpha"),
+      fine = num(lens, "fine", 0, 200, 0, "lens.fine"),
+    }
+    L.sizeLo, L.sizeHi = range(lens, "size", 1, templates.LENS_MAX, 4, "lens.size")
+    L.speedLo, L.speedHi = range(lens, "speed", 5, 400, 60, "lens.speed")
+    L.lifeLo, L.lifeHi = range(lens, "life", 0.2, 60, 4, "lens.life")
+    out.lens = L
+  end
+  local heat = tab(spec, "heat", "heat", true)
+  if heat then
+    known({ amount = true, size = true, speed = true, fire = true })(heat, "heat")
+    out.heat = {
+      amount = math.floor(num(heat, "amount", 1, 4, 2, "heat.amount") + 0.5),
+      size = num(heat, "size", 8, 128, 24, "heat.size"),
+      speed = num(heat, "speed", 0.1, 4, 1, "heat.speed"),
+      fire = num(heat, "fire", 0, 1, 1, "heat.fire"),
+    }
+  end
+  local light = tab(spec, "lightning", "lightning", true) or {}
+  known({ color = true, alpha = true, thunder = true })(light, "lightning")
+  out.lightning = {
+    color = color3(tab(light, "color", "lightning.color", true), "lightning.color"),
+    alpha = num(light, "alpha", 0, 1, 0.35, "lightning.alpha"),
+  }
+  local th = tab(light, "thunder", "lightning.thunder", true)
+  if th then
+    known({ file = true, volume = true, delay = true })(th, "lightning.thunder")
+    local files = type(th.file) == "table" and th.file or { th.file }
+    if #files == 0 then typeError("lightning.thunder.file", "a path or a list of paths") end
+    for k, f in ipairs(files) do
+      if type(f) ~= "string" then typeError("lightning.thunder.file[" .. k .. "]", "a path") end
+    end
+    local o = { name = "thunder", files = files,
+      volume = num(th, "volume", 0, 1, 0.9, "lightning.thunder.volume") }
+    o.delayLo, o.delayHi = range(th, "delay", 0, 20, 1, "lightning.thunder.delay")
+    out.thunder = o
+  end
 
   local p = tab(spec, "particles", "particles") or {}
   known({ color = true, per = true, max = true, layers = true })(p, "particles")
-  local color = tab(p, "color", "particles.color", true) or {}
-  out.color = {
-    num(color, 1, 0, 255, 255, "particles.color[1]"),
-    num(color, 2, 0, 255, 255, "particles.color[2]"),
-    num(color, 3, 0, 255, 255, "particles.color[3]"),
-  }
+  out.color = color3(tab(p, "color", "particles.color", true), "particles.color")
   out.per = num(p, "per", 50, 1000000, 1000, "particles.per")
   out.max = math.floor(num(p, "max", 1, MAX_PARTICLES, 1000, "particles.max"))
   local layers = tab(p, "layers", "particles.layers") or {}
   local knownLayer = known({ share = true, size = true, speed = true, alpha = true, sway = true,
-    swayTime = true, wind = true, soft = true, stretch = true })
+    swayTime = true, wind = true, soft = true, stretch = true, slant = true, name = true,
+    optIn = true, color = true })
   for i, l in ipairs(layers) do
     local path = "particles.layers[" .. i .. "]"
     if i > templates.MAX_LAYERS then
@@ -168,6 +382,7 @@ local function readSpec(spec)
       typeError(path, "a table")
     else
       knownLayer(l, path)
+      if l.name ~= nil and type(l.name) ~= "string" then typeError(path .. ".name", "a string") end
       local lo, hi = range(l, "speed", 0, 20, 1, path .. ".speed")
       local sizeLo, sizeHi = range(l, "size", 1, templates.MASK_MAX, 1, path .. ".size")
       out.layers[#out.layers + 1] = {
@@ -179,7 +394,11 @@ local function readSpec(spec)
         swayTime = num(l, "swayTime", 0.5, 60, 4, path .. ".swayTime"),
         wind = num(l, "wind", 0, 4, 1, path .. ".wind"),
         soft = num(l, "soft", 0, 1, 0, path .. ".soft"),
-        stretch = num(l, "stretch", 1, 4, 1, path .. ".stretch"),
+        stretch = num(l, "stretch", 1, 8, 1, path .. ".stretch"),
+        slant = num(l, "slant", 0, 2, 0, path .. ".slant"),
+        name = type(l.name) == "string" and l.name or nil,
+        optIn = l.optIn == true,
+        color = l.color ~= nil and color3(tab(l, "color", path .. ".color", true), path .. ".color") or nil,
       }
     end
   end
@@ -187,7 +406,8 @@ local function readSpec(spec)
   local states = tab(spec, "states", "states") or {}
   local knownState = known({ name = true, density = true, speed = true, size = true, wind = true,
     dwell = true, fade = true, fadeOut = true, cooldown = true, next = true, gust = true,
-    turbulence = true, lift = true })
+    turbulence = true, lift = true, sheets = true, lightning = true, lens = true, layers = true,
+    trees = true, sounds = true, shade = true, cover = true, heat = true })
   for i, s in ipairs(states) do
     local path = "states[" .. i .. "]"
     if i > MAX_STATES then
@@ -211,6 +431,11 @@ local function readSpec(spec)
         gust = num(s, "gust", 0, 4, 0, path .. ".gust"),
         turbulence = num(s, "turbulence", 0, 2, 0, path .. ".turbulence"),
         lift = num(s, "lift", 0, 1, 0, path .. ".lift"),
+        lens = num(s, "lens", 0, 1, 0, path .. ".lens"),
+        heat = num(s, "heat", 0, 1, 0, path .. ".heat"),
+        trees = num(s, "trees", 0, 1, 0, path .. ".trees"),
+        shade = num(s, "shade", 0, 1, 0, path .. ".shade"),
+        cover = num(s, "cover", 0, 1, 0, path .. ".cover"),
         cooldown = num(s, "cooldown", 0, 86400, 0, path .. ".cooldown"),
         nextRaw = tab(s, "next", path .. ".next", true) or {},
         path = path,
@@ -219,6 +444,52 @@ local function readSpec(spec)
       st.fadeLo, st.fadeHi = range(s, "fade", 0, 600, 10, path .. ".fade")
       if s.fadeOut ~= nil then
         st.fadeOutLo, st.fadeOutHi = range(s, "fadeOut", 0, 600, 10, path .. ".fadeOut")
+      end
+      -- each sheet's strength in this state (0 when not named)
+      st.sheet = {}
+      for k = 1, #out.sheets do st.sheet[k] = 0 end
+      for name in pairs(tab(s, "sheets", path .. ".sheets", true) or {}) do
+        local sh = type(name) == "string" and out.sheetByName[name] or nil
+        if sh then
+          st.sheet[sh.index] = num(s.sheets, name, 0, 1, 0, path .. ".sheets." .. name)
+        else
+          warn(path .. ".sheets." .. tostring(name) .. ": no sheet with this name")
+        end
+      end
+      -- each layer's share in this state: the value `layers` gives its name; a layer it does not
+      -- name is 0 when it is `optIn` or has a name while `layers` is given, else 1
+      st.layer = {}
+      local weights = tab(s, "layers", path .. ".layers", true)
+      for k, l in ipairs(out.layers) do
+        if l.optIn then st.layer[k] = 0
+        elseif weights and l.name then st.layer[k] = 0
+        else st.layer[k] = 1 end
+      end
+      for name in pairs(weights or {}) do
+        local found = false
+        for k, l in ipairs(out.layers) do
+          if l.name == name then
+            st.layer[k] = num(weights, name, 0, 1, 0, path .. ".layers." .. name)
+            found = true
+          end
+        end
+        if not found then warn(path .. ".layers." .. tostring(name) .. ": no layer with this name") end
+      end
+      if st.trees > 0 then out.trees = true end
+      -- each sound's strength in this state (0 when not named)
+      st.sound = {}
+      for k = 1, #out.sounds do st.sound[k] = 0 end
+      for name in pairs(tab(s, "sounds", path .. ".sounds", true) or {}) do
+        local so = type(name) == "string" and out.soundByName[name] or nil
+        if so then
+          st.sound[so.index] = num(s.sounds, name, 0, 1, 0, path .. ".sounds." .. name)
+        else
+          warn(path .. ".sounds." .. tostring(name) .. ": no sound with this name")
+        end
+      end
+      if s.lightning ~= nil then
+        st.lightLo, st.lightHi = range(s, "lightning", 1, 3600, 30, path .. ".lightning")
+        out.flash = true
       end
       out.states[#out.states + 1] = st
       out.byName[st.name] = st
@@ -279,6 +550,20 @@ local A = {}            -- game addresses
 local V                 -- the map picture's binding (Map Render)
 local D                 -- data block
 local PARTS
+local SHEETS            -- the sheets' data (templates.SHEET_SIZE each)
+local LIVE = {}         -- the sheets whose texture loaded, in their slots' order
+local updateFields, dropFields  -- the terrain fields (defined with them below)
+local FIELD_READY = {}  -- by slot: its terrain field for the orientation now is in place
+local isPaused                  -- the game is paused or its pause menu is open (defined below)
+local slantLayers              -- the rain masks' lean (defined with the masks below)
+local stepDrops, clearDrops     -- the lens drops (defined with them below)
+local stepLayers, stepTrees     -- the layers' shares and the game's wind (defined below)
+local stepSounds, shadeSheets   -- the weather sounds and sheet shading (defined below)
+local quietSounds               -- silences the weather sounds (defined below)
+local THUNDER                   -- thunder's clips and samples: { clips, handles, last }
+local stepThunder               -- plays a flash's thunder (defined with the sounds)
+local coverSheets               -- the sheets' thickness (defined below)
+local stepSmoke, clearSmoke     -- smoke from fires (defined below)
 local masksBuilt = false
 local rng = 0x2545F491
 
@@ -339,6 +624,7 @@ local function s32(address)
 end
 
 local S = {}            -- the running weather
+local restoreWeather    -- a saved weather back (defined before restart)
 -- gusts: lulls (0) and gusts of 0.3..1, each reached in 2..6 s
 local gustDrift = drift(2, 6, function() return rand() < 0.35 and 0 or between(0.3, 1) end)
 -- the eddy field: its three waves' speeds (0.55..1.45 of 179, 263 and 331 / 4096 of 1/256 turn
@@ -350,15 +636,24 @@ local waveDrift = { drift(4, 12, factor), drift(4, 12, factor), drift(4, 12, fac
 local turbDrift = drift(4, 12, function() return between(0.6, 1.4) end)
 
 local function params(st)
-  return { density = st.density, speed = st.speed, size = st.size, wind = st.wind, gust = st.gust,
-    turbulence = st.turbulence, lift = st.lift }
+  local p = { density = st.density, speed = st.speed, size = st.size, wind = st.wind, gust = st.gust,
+    turbulence = st.turbulence, lift = st.lift, lens = st.lens, trees = st.trees, shade = st.shade,
+    cover = st.cover, heat = st.heat }
+  for k, v in ipairs(st.sheet) do p["s" .. k] = v end
+  for k, v in ipairs(st.layer) do p["l" .. k] = v end
+  for k, v in ipairs(st.sound) do p["a" .. k] = v end
+  return p
 end
 
 -- the cross-faded values now, into c
 local function current(t, c)
   local k = 1
   if S.fadeTime > 0 then k = smooth((t - S.fadeStart) / S.fadeTime) end
-  for key, v in pairs(S.to) do c[key] = S.from[key] + (v - S.from[key]) * k end
+  -- (a value a save from an older version lacks starts where it is going)
+  for key, v in pairs(S.to) do
+    local from = S.from[key] or v
+    c[key] = from + (v - from) * k
+  end
   return c
 end
 
@@ -410,18 +705,109 @@ local function pickNext(st, t)
   return choices[#choices].state
 end
 
+-- The weather a loaded save carried (map-extensions), restored by the next restart.
+local pendingSave
+
+-- The running weather as text for a save: the states by name, the values shown now and where
+-- their fade goes, what is left of each timer, the wind and the sheets' places.
+local function saveWeather()
+  if not W or not S.calm or not S.to then return nil end
+  if A.gamemode and u32(A.gamemode) == 1 then return nil end
+  local t = S.time or 0
+  local out = { "v=1" }
+  local function put(k, v) out[#out + 1] = k .. "=" .. tostring(v) end
+  put("calm", S.calm.name)
+  put("calmLeft", S.calmEnd - t)
+  put("shown", (S.shown or S.calm).name)
+  for k, v in pairs(current(t, {})) do put("c." .. k, v) end
+  for k, v in pairs(S.to) do put("to." .. k, v) end
+  put("fadeLeft", math.max(0, S.fadeStart + S.fadeTime - t))
+  put("bias", S.bias)
+  if S.biasEnd then put("biasLeft", S.biasEnd - t) end
+  for st, at in pairs(S.entered) do put("ago." .. st.name, t - at) end
+  if S.flashNext then put("flashLeft", S.flashNext - t) end
+  put("windFrom", S.windFrom)
+  put("windTo", S.windTo)
+  put("windFromY", S.windFromY)
+  put("windToY", S.windToY)
+  put("windAgo", t - S.windStart)
+  put("windLeft", S.windNext - t)
+  for slot, sh in ipairs(LIVE) do
+    local at = SHEETS + (slot - 1) * templates.SHEET_SIZE
+    put("u." .. sh.name, u32(at + 44))
+    put("v." .. sh.name, u32(at + 48))
+  end
+  return table.concat(out, "\n")
+end
+
+-- Back to a saved weather: its states (when the preset still has them), the shown values fading
+-- on to where they went in what was left of the fade, and its timers.
+restoreWeather = function(text, t)
+  local v = {}
+  for k, x in text:gmatch("([^=\n]+)=([^\n]*)") do v[k] = x end
+  if v.v ~= "1" then return end
+  local byName = {}
+  for _, st in ipairs(W.states) do byName[st.name] = st end
+  local calm = byName[v.calm]
+  if not calm then return end
+  local function num(k, d) return tonumber(v[k]) or d end
+  S.calm = calm
+  S.calmFactor = dwellFactor(calm)
+  S.calmEnd = t + num("calmLeft", 0)
+  S.shown = byName[v.shown] or calm
+  S.to = params(S.shown)
+  local from = {}
+  for k, x in pairs(S.to) do
+    S.to[k] = num("to." .. k, x)
+    from[k] = num("c." .. k, S.to[k])
+  end
+  S.from = from
+  S.fadeStart, S.fadeTime = t, num("fadeLeft", 0)
+  S.bias = num("bias", 1)
+  S.biasEnd = v.biasLeft and t + num("biasLeft", 0) or nil
+  S.entered = {}
+  for name, st in pairs(byName) do
+    if v["ago." .. name] then S.entered[st] = t - num("ago." .. name, 0) end
+  end
+  S.flashState = calm
+  S.flashNext = v.flashLeft and t + num("flashLeft", 0) or nil
+  S.windFrom, S.windTo = num("windFrom", 0), num("windTo", 0)
+  S.windFromY, S.windToY = num("windFromY", 0), num("windToY", 0)
+  S.windStart, S.windNext = t - num("windAgo", 0), t + num("windLeft", 0)
+  for slot, sh in ipairs(LIVE) do
+    local at = SHEETS + (slot - 1) * templates.SHEET_SIZE
+    if v["u." .. sh.name] then w32(at + 44, num("u." .. sh.name, 0)) end
+    if v["v." .. sh.name] then w32(at + 48, num("v." .. sh.name, 0)) end
+  end
+  log(INFO, "Map Weather: the saved weather is back (" .. calm.name .. ")")
+end
+
 local function restart(t)
+  local saved = pendingSave
+  pendingSave = nil
+  -- each game its own weather: the random numbers start from the clock
+  rng = (rng ~ u32(D + OFF.NOW)) & 0xFFFFFFFF
+  if rng == 0 then rng = 0x2545F491 end
   S.entered = {}
   S.shown = nil
-  S.from = { density = 0, speed = W.start.speed, size = W.start.size, wind = 0, gust = 0,
-    turbulence = 0, lift = 0 }
+  -- the start state at once, not faded in from nothing
+  S.from = params(W.start)
   S.to = S.from
+  S.flashState, S.flashNext = nil, nil
+  dropFields()
+  clearDrops()
+  clearSmoke()
   S.fadeStart, S.fadeTime = t, 0
   S.bias, S.biasEnd = 1, nil
   S.windFrom, S.windTo, S.windStart, S.windNext = 0, 0, t, t
+  S.windFromY, S.windToY = 0, 0
   S.waves, S.clock, S.waveLast = { 0, 0, 0 }, 0, 0
   enterCalm(W.start, t)
   show(W.start, t)
+  if saved then
+    local ok, err = pcall(restoreWeather, saved, t)
+    if not ok then log(WARNING, "Map Weather: the saved weather could not be restored: " .. tostring(err)) end
+  end
   S.now = {}
   w32(D + OFF.RESET, 1)
 end
@@ -449,7 +835,12 @@ end
 -- before the first tick and without the sites.
 local lastSpeed, lastFactor = 0, 1
 local function speedFactor()
-  if not A.paused or u32(A.paused) ~= 0 then return lastFactor end
+  -- the map editor has no game speed (its multiplayer speed field holds anything): normal speed
+  if A.gamemode and u32(A.gamemode) == 1 then
+    lastSpeed, lastFactor = 50, 1
+    return 1
+  end
+  if not A.paused or isPaused() then return lastFactor end
   local v
   if A.speed then
     local mode = u32(A.mode)
@@ -465,25 +856,149 @@ local function speedFactor()
   return lastFactor
 end
 
+-- The game's own speed: its ticks a second / 50 (normal speed), 1 before the first tick and
+-- without the sites.
+local function gameRate()
+  if lastSpeed > 0 then return math.max(0.1, math.min(10, lastSpeed / 50)) end
+  return 1
+end
+
 local buildMasks
 
+local turnSheets  -- moves the sheets with a map turn (defined with the map's orientations)
+
 local function step()
+  turnSheets()
   if not masksBuilt then buildMasks() end
   -- weather time: real time without gaps of more than 5 s
   local now = u32(D + OFF.NOW) / 1000
   local gap = S.last and now - S.last or 0
   if gap < 0 or gap > 5 then gap = 0 end
+  -- paused: the weather waits
+  local paused = isPaused()
+  w32(D + OFF.MENU, (paused and not (A.paused and u32(A.paused) ~= 0)) and 1 or 0)
+  if paused then gap = 0 end
   S.last = now
-  local t = (S.time or 0) + gap
+  -- weather time (how long states last, fade and wait, lightning): real time sped up by the
+  -- square root of the game speed (0.4..2.5 x), so at a high game speed a spell of weather is
+  -- shorter but never only seconds long; real time (lens drops, thunder delays) beside it
+  local f = speedFactor()
+  local mix = math.max(0.4, math.min(2.5, math.sqrt(gameRate())))
+  S.real = (S.real or 0) + gap
+  local t = (S.time or 0) + gap * mix
   S.time = t
   local loaded, ticks = u32(A.gamemode + LOADED), u32(A.gamemode + TICKS)
   if loaded ~= S.loaded or ticks < S.ticks then
     S.loaded = loaded
-    restart(t)
+    -- the map editor signals this on a map turn too: there the weather goes on, and only the
+    -- terrain sheets' fields are made anew when the ground changed (a sample of tile heights)
+    local hash
+    if A.heights then
+      hash = 0
+      for k = 0, 96 do
+        hash = (hash * 31 + (core.readByte(A.heights + (k * 829) % 80400) & 0xFF)) % 0x7FFFFFFF
+      end
+    end
+    if u32(A.gamemode) == 1 and S.calm then
+      if hash ~= S.mapHash then dropFields() end
+    else
+      restart(t)
+    end
+    S.mapHash = hash
   end
   S.ticks = ticks
-  local f = speedFactor()
+
+  -- the map editor: its test panel picks no weather, the match weather or one state held
+  local inEditor = u32(A.gamemode) == 1
+  if A.editor then
+    if inEditor then
+      local mode = A.edMode or "off"
+      local asked = A.editor.update(mode)
+      if asked ~= nil then
+        if asked == mode then
+          A.edMode = "off"
+        else
+          if mode == "off" then restart(t) end
+          A.edMode = asked
+          if asked == "auto" then
+            enterCalm(S.calm or W.start, t)
+          else
+            local st = W.states[asked]
+            enterCalm(st, t)
+            show(st, t)
+            S.fadeTime = math.min(S.fadeTime, 2)
+          end
+        end
+        A.editor.update(A.edMode)
+      end
+    elseif A.edShown then
+      A.editor.hide()
+    end
+    A.edShown = inEditor
+  end
+  if inEditor then
+    if (A.edMode or "off") == "off" then
+      w32(D + OFF.EDPLAY, 0)
+      if not A.edQuiet then
+        pcall(quietSounds)
+        A.edQuiet = true
+      end
+      -- no weather, but the smoke and the fires' shimmer (no weather heat), on game time
+      w32(D + OFF.SPD, fix(f))
+      w32(D + OFF.GSPD, paused and 0 or fix(gameRate()))
+      if W.heat then w32(D + OFF.HEAT, 0) end
+      if A.fires then
+        local ok, err = pcall(stepSmoke, t)
+        if not ok then
+          A.fires = nil
+          log(ERROR, "Map Weather: the smoke stays off: " .. tostring(err))
+        end
+      end
+      return
+    end
+    w32(D + OFF.EDPLAY, 1)
+    A.edQuiet = false
+    if type(A.edMode) == "number" then
+      local st = W.states[A.edMode]
+      if S.calm ~= st then
+        enterCalm(st, t)
+        show(st, t)
+      end
+      S.calmEnd = math.huge
+    end
+  end
+
+  -- now and then a log line with what the screen layer's parts cost (when zoomed out or dear)
+  local tm = A.timing
+  local nowMs = u32(D + OFF.NOW)
+  local tsc = u32(D + OFF.TLAST) + u32(D + OFF.TLAST + 4) * 4294967296
+  if not tm or nowMs < tm.ms then
+    A.timing = { ms = nowMs, tsc = tsc }
+    w32(D + OFF.TFR, 0)
+    for k = 0, 11 do w32(D + OFF.TACC + 4 * k, 0) end
+  elseif nowMs - tm.ms >= 20000 then
+    local frames = u32(D + OFF.TFR)
+    local perMs = (tsc - tm.tsc) / (nowMs - tm.ms)
+    if frames > 0 and perMs > 0 then
+      local ms, total = {}, 0
+      for k = 0, 5 do
+        local c = u32(D + OFF.TACC + 8 * k) + u32(D + OFF.TACC + 8 * k + 4) * 4294967296
+        ms[k + 1] = c / perMs / frames
+        total = total + ms[k + 1]
+      end
+      local ze = u32(D + OFF.ZE) / 65536
+      if ze < 0.95 or total > 3 then
+        log(INFO, string.format("Map Weather timing at zoom %d (x100), %d frames a second, ms a frame: "
+          .. "heat %.1f, smoke %.1f, particles %.1f, sheets %.1f, flash %.1f, lens %.1f",
+          math.floor(ze * 100 + 0.5), math.floor(frames * 1000 / (nowMs - tm.ms) + 0.5),
+          ms[1], ms[2], ms[3], ms[4], ms[5], ms[6]))
+      end
+    end
+    A.timing = nil
+  end
   w32(D + OFF.SPD, fix(f))
+  -- game time (smoke): the game's rate / 50 ticks a second
+  w32(D + OFF.GSPD, paused and 0 or fix(gameRate()))
   -- storm motion runs on motion time
   S.clock = S.clock + gap * f
 
@@ -507,15 +1022,29 @@ local function step()
   if t >= S.calmEnd then enterCalm(pickNext(S.calm, t), t) end
   show(S.calm, t)
 
+  -- the wind blows any way over the map: across the screen and up or down it (seen at a slant,
+  -- up and down counts 0.6). A change turns it by up to about 70 degrees (now and then up to
+  -- 150), so it swings round through the diagonals, and it changes strength.
+  local function windNow()
+    local k = smooth((t - S.windStart) / W.windEase)
+    return S.windFrom + (S.windTo - S.windFrom) * k, (S.windFromY or 0) + ((S.windToY or 0) - (S.windFromY or 0)) * k
+  end
   if t >= S.windNext then
-    local sign = (S.windTo < 0) and -1 or 1
-    if rand() < 0.25 then sign = -sign end
-    S.windFrom = S.windFrom + (S.windTo - S.windFrom) * smooth((t - S.windStart) / W.windEase)
-    S.windTo = sign * between(0.25, 1)
+    local fx, fy = windNow()
+    local ang
+    if (S.windTo or 0) == 0 and (S.windToY or 0) == 0 then
+      ang = rand() < 0.5 and 0 or math.pi
+    else
+      ang = math.atan(S.windToY or 0, S.windTo)
+    end
+    ang = ang + between(-1, 1) * (rand() < 0.15 and 2.6 or 1.2)
+    local m = between(0.25, 1)
+    S.windFrom, S.windFromY = fx, fy
+    S.windTo, S.windToY = m * math.cos(ang), m * math.sin(ang)
     S.windStart = t
     S.windNext = t + between(W.windChangeLo, W.windChangeHi)
   end
-  local dir = S.windFrom + (S.windTo - S.windFrom) * smooth((t - S.windStart) / W.windEase)
+  local dir, dirY = windNow()
 
   local c = current(t, S.now)
   -- the view's place on the map shifts density and wind direction by up to `variation`
@@ -536,6 +1065,7 @@ local function step()
   w32(D + OFF.SPEED, fix(c.speed))
   w32(D + OFF.SIZE, fix(c.size))
   local wind = c.wind * (dir + shift)
+  local windY = c.wind * dirY
   if W.storm then
     -- storm motion grows from 0 at motionStart to full at density 1
     local m = 1
@@ -544,6 +1074,7 @@ local function step()
     local g = gustDrift(S.clock)
     -- gusts blow in the wind's direction, easing through zero when it turns
     wind = wind + gust * math.max(-1, math.min(1, 4 * dir)) * g
+    windY = windY + gust * math.max(-1, math.min(1, 4 * dirY)) * g
     -- the eddy field's phases in time, at drifting speeds
     local ms = (S.clock - S.waveLast) * 1000
     S.waveLast = S.clock
@@ -559,10 +1090,70 @@ local function step()
   end
   -- px per 1/60 s to px per ms
   w32(D + OFF.WIND, fix(wind * 0.06))
+  w32(D + OFF.WINDY, fix(windY * 0.6 * 0.06))
+  slantLayers(wind, c.speed)
+  if W.lens then stepDrops(S.real, c.lens) end
+  if W.heat then w32(D + OFF.HEAT, math.floor((c.heat or 0) * 1024 + 0.5)) end
+  stepLayers(c)
+  if A.wind then stepTrees(c.trees) end
+  if A.sound then stepSounds(c) end
+  if A.fires then
+    local ok, err = pcall(stepSmoke, t)
+    if not ok then
+      A.fires = nil
+      log(ERROR, "Map Weather: the smoke stays off: " .. tostring(err))
+    end
+  end
+
+  if A.logic then
+    local ok, err = pcall(updateFields)
+    if not ok then
+      A.logic = nil
+      log(ERROR, "Map Weather: the sheets ignore the terrain: " .. tostring(err))
+    end
+  end
+  shadeSheets(c.shade)
+  coverSheets(c.cover)
+  for slot, sh in ipairs(LIVE) do
+    local s = c["s" .. sh.index] * sh.alpha
+    -- a terrain sheet waits for its field, then fades in over a second
+    if sh.terrain and A.logic then
+      if FIELD_READY[slot] then
+        sh.ready = math.min(1, (sh.ready or 0) + 0.05)
+      else
+        sh.ready = 0
+      end
+      s = s * sh.ready
+    end
+    w32(SHEETS + (slot - 1) * templates.SHEET_SIZE + 12, math.floor(s * 1024 + 0.5))
+  end
+  -- lightning: a flash after the current state's interval, again and again while it lasts
+  if W.flash then
+    local st = S.calm
+    if S.flashState ~= st then
+      S.flashState = st
+      S.flashNext = st.lightLo and t + between(st.lightLo, st.lightHi) or nil
+    end
+    if S.flashNext and t >= S.flashNext then
+      local start = (u32(D + OFF.NOW) - 1) & 0xFFFFFFFF
+      if start == 0 then start = 0xFFFFFFFF end
+      w32(D + OFF.FLP, W.lightning.alpha * between(0.6, 1) * 1024 + 0.5)
+      w32(D + OFF.FLS, start)
+      S.flashNext = t + between(st.lightLo, st.lightHi)
+      if W.thunder then
+        -- the farther (later), the quieter
+        local th = W.thunder
+        local k = rand()
+        S.thunderAt = S.real + th.delayLo + (th.delayHi - th.delayLo) * k
+        S.thunderLoud = 1 - 0.5 * k
+      end
+    end
+  end
 end
 
 local function safeStep()
   local ok, err = pcall(step)
+  if ok and THUNDER then ok, err = pcall(stepThunder, S.real or 0) end
   if not ok then
     w32(D + OFF.ON, 0)
     log(ERROR, "Map Weather is off: " .. tostring(err))
@@ -586,7 +1177,7 @@ end
 -- A soft ellipse `size` pixels wide and size x stretch high in a box of whole pixels: 4 x 4
 -- samples per pixel, full inside (1 - soft) of the radius, fading to nothing at the edge.
 -- Coverage 0..32.
-local function makeMask(size, soft, stretch)
+local function maskShape(size, soft, stretch)
   local w = math.ceil(size)
   local h = math.max(1, math.ceil(size * stretch))
   local rx, ry = size / 2, size * stretch / 2
@@ -610,40 +1201,109 @@ local function makeMask(size, soft, stretch)
       bytes[#bytes + 1] = math.floor(32 * sum / 16 + 0.5)
     end
   end
+  return w, h, bytes
+end
+
+-- A mask in memory; `shift` = the columns its shape was moved right.
+local function storeMask(w, h, bytes, shift)
   local peak, at = 0, 1
   for i, b in ipairs(bytes) do
     if b > peak then peak, at = b, i end
   end
   -- 8 bytes more: the blend reads coverage eight bytes at a time
-  local m = core.allocate(20 + #bytes + 8, true)
+  local m = core.allocate(24 + #bytes + 8, true)
   w32(m, w)
   w32(m + 4, h)
   w32(m + 8, peak)
   w32(m + 12, (at - 1) % w)
   w32(m + 16, (at - 1) // w)
-  core.writeBytes(m + 20, bytes)
+  w32(m + 20, shift)
+  core.writeBytes(m + 24, bytes)
   return m
+end
+
+-- A shape slanted along its fall: row y moves lean x (y - middle row) columns across, split
+-- between the two columns it lands between.
+local function slantShape(w, h, bytes, lean)
+  local mid = (h - 1) / 2
+  local shift = math.ceil(math.abs(lean) * mid)
+  local nw = w + 2 * shift + 1
+  local out = {}
+  for i = 1, nw * h do out[i] = 0 end
+  for y = 0, h - 1 do
+    local s = shift + lean * (y - mid)
+    local k = math.floor(s)
+    local f = s - k
+    for x = 0, w - 1 do
+      local v = bytes[y * w + x + 1]
+      local at = y * nw + x + k + 1
+      out[at] = out[at] + v * (1 - f)
+      out[at + 1] = out[at + 1] + v * f
+    end
+  end
+  for i = 1, nw * h do out[i] = math.min(32, math.floor(out[i] + 0.5)) end
+  return nw, h, out, shift
+end
+
+local SLANTS = 8        -- lean steps per 1 column per row
+local shapes = {}       -- [soft/stretch] = { [k] = { w, h, bytes } }
+local tables = {}       -- [soft/stretch][lean step] = mask table
+
+local function maskTable(l, step)
+  local key = l.soft .. "/" .. l.stretch
+  local byStep = tables[key]
+  if not byStep then
+    byStep = {}
+    tables[key] = byStep
+  end
+  if byStep[step] then return byStep[step] end
+  local t = core.allocate(4 * templates.MASK_STEPS, true)
+  local list = shapes[key]
+  if not list then
+    list = {}
+    for k = 0, templates.MASK_STEPS - 1 do list[k] = { maskShape(1 + k / 4, l.soft, l.stretch) } end
+    shapes[key] = list
+  end
+  for k = 0, templates.MASK_STEPS - 1 do
+    local w, h, bytes = table.unpack(list[k])
+    local shift = 0
+    if step ~= 0 then w, h, bytes, shift = slantShape(w, h, bytes, step / SLANTS) end
+    w32(t + 4 * k, storeMask(w, h, bytes, shift))
+  end
+  byStep[step] = t
+  return t
 end
 
 -- The mask tables, one per shape, made on the first step in a game rather than at startup.
 buildMasks = function()
-  local tables = {}
   for i, l in ipairs(W.layers) do
-    local key = l.soft .. "/" .. l.stretch
-    if not tables[key] then
-      local t = core.allocate(4 * templates.MASK_STEPS, true)
-      for k = 0, templates.MASK_STEPS - 1 do w32(t + 4 * k, makeMask(1 + k / 4, l.soft, l.stretch)) end
-      tables[key] = t
-    end
-    w32(D + OFF.LAYERS + (i - 1) * templates.LAYER_SIZE + 28, tables[key])
+    w32(D + OFF.LAYERS + (i - 1) * templates.LAYER_SIZE + 28, maskTable(l, 0))
   end
   masksBuilt = true
 end
 
+-- A slanted layer's streaks lean along its motion: slant x (wind x the layer's wind) / its mean
+-- fall, in steps of 1 / SLANTS column per row, at most one column per row.
+slantLayers = function(wind, speed)
+  for i, l in ipairs(W.layers) do
+    if l.slant > 0 then
+      local fall = (l.speedLo + l.speedHi) / 2 * math.max(speed, 0.05)
+      local lean = fall > 0 and l.slant * wind * l.wind / fall or 0
+      local step = math.max(-SLANTS, math.min(SLANTS, math.floor(lean * SLANTS + 0.5)))
+      if l.step ~= step then
+        l.step = step
+        w32(D + OFF.LAYERS + (i - 1) * templates.LAYER_SIZE + 28, maskTable(l, step))
+      end
+    end
+  end
+end
+
 -- The pause flag and the tick scheduler's hook site, or with Time Provider (it runs the ticks
 -- itself and ends the scheduler before the site) the game speed settings and the game mode.
+local pauseSite
 local function bindSpeed(timeProvider)
-  local paused = u32(scan("pause") + 2)
+  pauseSite = scan("pause")
+  local paused = u32(pauseSite + 2)
   if timeProvider then
     local range = scan("speedRange")
     A.mode, A.mpSpeed, A.speed = u32(range + 1), u32(range + 39), u32(scan("speed") + 9)
@@ -651,6 +1311,22 @@ local function bindSpeed(timeProvider)
     A.tick = scan("tick")
   end
   A.paused = paused
+  local ok, site = pcall(scan, "modal")
+  if ok then
+    A.modal = u32(site + 2)
+  else
+    log(WARNING, "Map Weather: the weather goes on while the pause menu is open (its dialog was not found)")
+  end
+end
+
+-- The pause menu and the dialogs opened from it (options, load, save, quit, a yes / no question)
+local MENU_IDS = { [5] = true, [6] = true, [7] = true, [8] = true, [9] = true, [10] = true,
+  [11] = true, [12] = true, [13] = true, [29] = true }
+
+-- the game is paused, or its pause menu (or a dialog from it) is open
+isPaused = function()
+  if A.paused and u32(A.paused) ~= 0 then return true end
+  return A.modal ~= nil and MENU_IDS[u32(A.modal)] == true
 end
 
 -- The players' data and the local player, bound only for a weather with attack states.
@@ -660,6 +1336,1794 @@ local function bindAttacks()
   if u32(site + 70) - ATTACK_TARGET ~= players then fail("the players' data is not where expected") end
   A.me = u32(site + 45)
   A.players = players
+end
+
+-- The SSE2 blend's constants for a colour {r, g, b}, per colour mode (565, then 555 at +0x100),
+-- eight words each, 16-byte aligned: 256, the blue, green and red masks, blue, green, red, the
+-- kept top bit, the red shift, masks of 1 to 7 lanes.
+local function writeBlend(xk, color)
+  local r, g, b = math.floor(color[1]), math.floor(color[2]), math.floor(color[3])
+  local function words(at, v)
+    for k = 0, 3 do w32(at + 4 * k, v | (v << 16)) end
+  end
+  local function block(at, gMask, rShift, top, cr, cg, cb)
+    for k, v in ipairs({ 256, 31, gMask, 31, cb, cg, cr, top }) do words(at + 16 * (k - 1), v) end
+    w32(at + 128, rShift)
+    for n = 1, 7 do
+      for k = 0, n - 1 do core.writeSmallInteger(at + 128 + 16 * n + 2 * k, 0xFFFF) end
+    end
+  end
+  block(xk, 63, 11, 0, r >> 3, g >> 2, b >> 3)
+  block(xk + 0x100, 31, 10, 0x8000, r >> 3, g >> 3, b >> 3)
+end
+
+local function blendConstants(color)
+  local xk = core.allocate(2 * 0x100 + 16, true)
+  xk = (xk + 15) & ~15
+  writeBlend(xk, color)
+  return xk
+end
+
+-- A sheet's texture from an uncompressed TGA file: 8-bit grey (the grey is the coverage) or
+-- 32-bit (the alpha is), square, 16 to MAX_TEXTURE pixels and a power of two. Returns the
+-- coverage bytes (0..32, rows top-down), the size and log2 of the size.
+local function loadTexture(path)
+  local f = io.open(path, "rb")
+  if not f then fail("cannot open " .. path) end
+  local data = f:read("a")
+  f:close()
+  if #data < 18 then fail(path .. " is not a TGA file") end
+  local idLength, colorMap, kind = data:byte(1, 3)
+  local w, h, bpp, desc = string.unpack("<I2I2BB", data, 13)
+  if colorMap ~= 0 or not ((kind == 3 and bpp == 8) or (kind == 2 and bpp == 32)) then
+    fail(path .. " must be an uncompressed TGA, 8-bit grey or 32-bit")
+  end
+  if w ~= h or w < 16 or w > templates.MAX_TEXTURE or w & (w - 1) ~= 0 then
+    fail(path .. " must be square, 16 to " .. templates.MAX_TEXTURE .. " pixels and a power of two")
+  end
+  local step = bpp // 8
+  local first = 19 + idLength + step - 1
+  if #data < first + w * h * step - step then fail(path .. " is cut short") end
+  local level = {}
+  for v = 0, 255 do level[v] = (v * 32 + 127) // 255 end
+  local tex = core.allocate(w * h, false)
+  local row = {}
+  local topDown = desc & 0x20 ~= 0
+  for y = 0, h - 1 do
+    local at = first + (topDown and y or h - 1 - y) * w * step
+    for x = 0, w - 1 do row[x + 1] = level[data:byte(at + x * step)] end
+    core.writeBytes(tex + y * w, row)
+  end
+  local log2 = 0
+  while (1 << log2) < w do log2 = log2 + 1 end
+  return tex, w, log2
+end
+
+-- A flash's strength over its 16 ms steps (0..1024): a stroke, a short dark gap, a second
+-- stroke and its afterglow.
+local FLASH_SHAPE = { 1024, 720, 300, 100, 0, 600, 920, 700, 520, 390, 290, 215, 160, 120, 90, 66,
+  48, 35, 25, 18, 12, 8, 5, 3, 2, 1, 0, 0, 0, 0, 0, 0 }
+
+---------------------------------------------------------------------------------------
+-- terrain fields
+---------------------------------------------------------------------------------------
+
+-- A map's 80400 tiles lie as a diamond in a 400 x 400 square: row y holds 2 (y + 1) tiles from
+-- x = 199 - y (2 (400 - y) from x = y - 200 below the middle), in the order of the tile layers.
+local TILES, SIDE = 80400, 400
+-- Where renderMap draws the tile at d = x - y, s = x + y, per map orientation, in pixels of the
+-- game's normal view on the axes of the view's scroll position: x + xd d + xs s, y + yd d + ys s.
+local ORIENT = {
+  [0] = { x = 3350, xd = 16, xs = 0, y = -1584, yd = 0, ys = 8 },
+  [6] = { x = 9750, xd = 0, xs = -16, y = 1616, yd = 8, ys = 0 },
+  [4] = { x = 3350, xd = -16, xs = 0, y = 4816, yd = 0, ys = -8 },
+  [2] = { x = -3050, xd = 0, xs = 16, y = 1616, yd = -8, ys = 0 },
+}
+-- The map turned: each sheet's offset moved so the map spot in the screen's middle keeps the
+-- texel it had (the pattern itself is not turned: turned true to the ground it would stretch 4:1
+-- in the slanted view). The middle is taken from the last frame, still drawn the old way.
+local lastOrient
+turnSheets = function()
+  if not A.orientation or #LIVE == 0 then return end
+  local o = u32(A.orientation)
+  local old = lastOrient
+  lastOrient = o
+  if not old or old == o then return end
+  local O, N = ORIENT[old], ORIENT[o]
+  local ze = u32(D + OFF.ZE)
+  if not O or not N or ze < 0x1000 then return end
+  local cx = s32(D + OFF.VWX) + u32(D + OFF.PW) / 2 * 65536 / ze
+  local cy = s32(D + OFF.VWY) + u32(D + OFF.PH) / 2 * 65536 / ze
+  -- its tile (d, s) the old way, placed the new way
+  local det = O.xd * O.ys - O.xs * O.yd
+  if det == 0 then return end
+  local px, py = cx - O.x, cy - O.y
+  local d = (px * O.ys - O.xs * py) / det
+  local sq = (O.xd * py - O.yd * px) / det
+  local nx, ny = N.x + N.xd * d + N.xs * sq, N.y + N.yd * d + N.ys * sq
+  local dx, dy = nx - cx, ny - cy
+  for slot = 1, #LIVE do
+    local at = SHEETS + (slot - 1) * templates.SHEET_SIZE
+    local depth = u32(at + 72) ~= 0 and s32(at + 28) or s32(at + 24)
+    w32(at + 44, s32(at + 44) + math.floor(dx * depth + 0.5))
+    w32(at + 48, s32(at + 48) + math.floor(dy * depth + 0.5))
+  end
+end
+
+-- logic layer flags of water: sea, river, ford, marsh, dug moat
+local WET = 0x60300001
+-- the second logic layer (a byte per tile) after the logic layer, its value for dunes ("driven
+-- sand") and how far round a tile its dune share is counted
+local LOGIC2, DUNE, DUNE_REACH = 0x4EE80, 0x40, 8
+local tileX, tileY      -- each tile's place in the square
+local F = {}            -- per sheet: .factor (by square place) and .grid[orientation] (fields)
+local BASE              -- per map: each square place's height, distance to water and dune share
+local CELLS = {}        -- per orientation: each field cell's square place (or nil: off the map)
+-- The fields are built a slice at a time in a coroutine, FIELD_SLICE steps a frame, so the game
+-- never waits for them.
+local FIELD_SLICE = 40000
+local fieldTicks = 0
+local function tick(n)
+  fieldTicks = fieldTicks + (n or 1)
+  if fieldTicks >= FIELD_SLICE and coroutine.isyieldable() then
+    fieldTicks = 0
+    coroutine.yield()
+  end
+end
+
+local function squarePlaces()
+  if tileX then return end
+  tileX, tileY = {}, {}
+  local t = 0
+  for y = 0, SIDE - 1 do
+    local n = y < SIDE // 2 and 2 * (y + 1) or 2 * (SIDE - y)
+    local x0 = y < SIDE // 2 and SIDE // 2 - 1 - y or y - SIDE // 2
+    for k = 0, n - 1 do
+      tileX[t], tileY[t] = x0 + k, y
+      t = t + 1
+    end
+  end
+end
+
+-- Each tile's strength factor for a sheet's terrain: 1 - smooth((height - high[1]) / (high[2] -
+-- high[1])) times 1 + (wet - 1) x nearness to water (1 on water, 0 `near` tiles away and more),
+-- then averaged with its eight neighbours.
+local function baseLayers()
+  squarePlaces()
+  local height, dist = {}, {}
+  local far = SIDE * 2
+  for i = 0, SIDE * SIDE - 1 do dist[i] = far end
+  for t = 0, TILES - 1 do
+    local i = tileY[t] * SIDE + tileX[t]
+    if u32(A.logic + 4 * t) & WET ~= 0 then dist[i] = 0 end
+    tick(6)
+    height[i] = core.readByte(A.heights + t) & 0xFF
+    tick(6)
+  end
+  -- distance to water in tiles (chamfer: 1 straight, 1.4 diagonal)
+  for y = 0, SIDE - 1 do
+    for x = 0, SIDE - 1 do
+      local i = y * SIDE + x
+      local d = dist[i]
+      if x > 0 and dist[i - 1] + 1 < d then d = dist[i - 1] + 1 end
+      if y > 0 then
+        if dist[i - SIDE] + 1 < d then d = dist[i - SIDE] + 1 end
+        if x > 0 and dist[i - SIDE - 1] + 1.4 < d then d = dist[i - SIDE - 1] + 1.4 end
+        if x < SIDE - 1 and dist[i - SIDE + 1] + 1.4 < d then d = dist[i - SIDE + 1] + 1.4 end
+      end
+      dist[i] = d
+      tick()
+    end
+  end
+  for y = SIDE - 1, 0, -1 do
+    for x = SIDE - 1, 0, -1 do
+      local i = y * SIDE + x
+      local d = dist[i]
+      if x < SIDE - 1 and dist[i + 1] + 1 < d then d = dist[i + 1] + 1 end
+      if y < SIDE - 1 then
+        if dist[i + SIDE] + 1 < d then d = dist[i + SIDE] + 1 end
+        if x < SIDE - 1 and dist[i + SIDE + 1] + 1.4 < d then d = dist[i + SIDE + 1] + 1.4 end
+        if x > 0 and dist[i + SIDE - 1] + 1.4 < d then d = dist[i + SIDE - 1] + 1.4 end
+      end
+      dist[i] = d
+      tick()
+    end
+  end
+  -- dunes (logic2 "driven sand"): each tile's share of dune ground within DUNE_REACH tiles, so a
+  -- large dune field counts fully and a few dune tiles little
+  local dunes
+  do
+    local is = {}
+    for i = 0, SIDE * SIDE - 1 do is[i] = 0 end
+    for t = 0, TILES - 1 do
+      if core.readByte(A.logic + LOGIC2 + t) & 0xFF == DUNE then is[tileY[t] * SIDE + tileX[t]] = 1 end
+      tick(6)
+    end
+    -- sums over the rows, then over the columns (a box of 2 x reach + 1)
+    local r, rows = DUNE_REACH, {}
+    for y = 0, SIDE - 1 do
+      local sum = 0
+      for x = 0, math.min(r, SIDE - 1) do sum = sum + is[y * SIDE + x] end
+      for x = 0, SIDE - 1 do
+        rows[y * SIDE + x] = sum
+        tick()
+        if x + r + 1 < SIDE then sum = sum + is[y * SIDE + x + r + 1] end
+        if x - r >= 0 then sum = sum - is[y * SIDE + x - r] end
+      end
+    end
+    dunes = {}
+    local box = (2 * r + 1) * (2 * r + 1)
+    for x = 0, SIDE - 1 do
+      local sum = 0
+      for y = 0, math.min(r, SIDE - 1) do sum = sum + rows[y * SIDE + x] end
+      for y = 0, SIDE - 1 do
+        dunes[y * SIDE + x] = sum / box
+        tick()
+        if y + r + 1 < SIDE then sum = sum + rows[(y + r + 1) * SIDE + x] end
+        if y - r >= 0 then sum = sum - rows[(y - r) * SIDE + x] end
+      end
+    end
+  end
+  return { height = height, dist = dist, dunes = dunes }
+end
+
+local function tileFactors(tr)
+  if not BASE then BASE = baseLayers() end
+  local height, dist, dunes = BASE.height, BASE.dist, BASE.dunes
+  if tr.dunes == 1 then dunes = nil end
+  local raw = {}
+  local span = tr.highHi - tr.highLo
+  for i, h in pairs(height) do
+    local near = tr.near > 0 and smooth(1 - dist[i] / tr.near) or (dist[i] == 0 and 1 or 0)
+    raw[i] = (1 - smooth((h - tr.highLo) / span)) * (1 + (tr.wet - 1) * near)
+    if dunes then raw[i] = raw[i] * (1 + (tr.dunes - 1) * math.min(1, dunes[i] * 1.5)) end
+    tick()
+  end
+  local factor = {}
+  local around = { -1, 1, -SIDE, SIDE, -SIDE - 1, -SIDE + 1, SIDE - 1, SIDE + 1 }
+  for i, v in pairs(raw) do
+    local sum, n = v, 1
+    for _, o in ipairs(around) do
+      local w = raw[i + o]
+      if w then sum, n = sum + w, n + 1 end
+    end
+    factor[i] = sum / n
+    tick(2)
+  end
+  return factor
+end
+
+-- The field for one orientation: every tile's factor (x 64) on the world cells it is drawn over,
+-- lifted by the game's table for its height, in drawing order (front tiles over back ones); a
+-- cell no tile covers takes the one above it (a cliff's face belongs to the ground above), and
+-- cells off the map (above or below every tile of their column) are 0; then it is blurred.
+local function cellPlaces(orientation)
+  local O = ORIENT[orientation] or ORIENT[0]
+  local W, H = templates.FIELD_W, templates.FIELD_H
+  local sx, sy, top = templates.FIELD_SHIFT_X, templates.FIELD_SHIFT_Y, templates.FIELD_TOP
+  local lift = {}
+  for h = 0, 255 do lift[h] = s32(A.lift + 4 * h) end
+  -- tiles by the row they are drawn in
+  local rows = {}
+  for t = 0, TILES - 1 do
+    local x, y = tileX[t], tileY[t]
+    local row = O.yd * (x - y) + O.ys * (x + y)
+    local list = rows[row]
+    if not list then
+      list = {}
+      rows[row] = list
+    end
+    list[#list + 1] = t
+    tick()
+  end
+  local order = {}
+  for row in pairs(rows) do order[#order + 1] = row end
+  table.sort(order)
+  local cells = {}
+  for _, row in ipairs(order) do
+    for _, t in ipairs(rows[row]) do
+      local x, y = tileX[t], tileY[t]
+      local wx = O.x + O.xd * (x - y) + O.xs * (x + y)
+      local wy = O.y + row - lift[core.readByte(A.heights + t) & 0xFF] - top
+      local v = y * SIDE + x
+      for cy = (wy - 8) >> sy, (wy + 7) >> sy do
+        if cy >= 0 and cy < H then
+          for cx = (wx - 16) >> sx, (wx + 15) >> sx do
+            if cx >= 0 and cx < W then cells[cy * W + cx] = v end
+            tick()
+          end
+        end
+      end
+    end
+  end
+  -- each column's last row with a tile: below it (off the map) the field is 0
+  local last = {}
+  for i in pairs(cells) do
+    local cx, cy = i % W, i // W
+    if not last[cx] or cy > last[cx] then last[cx] = cy end
+    tick()
+  end
+  -- a cell no tile covers takes the one above it; off the map (below every tile of its column,
+  -- or above all of them) it is false
+  local places = {}
+  local above = {}
+  for cy = 0, H - 1 do
+    for cx = 0, W - 1 do
+      local v = cells[cy * W + cx] or above[cx] or false
+      if last[cx] == nil or cy > last[cx] then v = false end
+      above[cx] = v or nil
+      places[cy * W + cx] = v
+      tick()
+    end
+  end
+  return places
+end
+
+local function buildField(factor, orientation)
+  local W, H = templates.FIELD_W, templates.FIELD_H
+  local places = CELLS[orientation]
+  local field = {}
+  for i = 0, W * H - 1 do
+    local p = places[i]
+    field[i] = p and math.min(255, math.floor(factor[p] * 64 + 0.5)) or 0
+    tick()
+  end
+  -- softened twice (box blur 5 cells across, 9 down: 80 x 72 world pixels), so the strength
+  -- changes gently between tile rows on slopes and fades out at the map's edge instead of
+  -- stepping in lines
+  local function blur(src, step, count, len, stride, r)
+    local out = {}
+    for line = 0, count - 1 do
+      local base = line * stride
+      local sum, n = 0, 0
+      for k = 0, math.min(r, len - 1) do
+        sum, n = sum + src[base + k * step], n + 1
+      end
+      tick(len)
+      for k = 0, len - 1 do
+        out[base + k * step] = sum / n
+        local add, drop = k + r + 1, k - r
+        if add < len then sum, n = sum + src[base + add * step], n + 1 end
+        if drop >= 0 then sum, n = sum - src[base + drop * step], n - 1 end
+      end
+    end
+    return out
+  end
+  for _ = 1, 2 do
+    field = blur(field, 1, H, W, W, 2)
+    field = blur(field, W, W, H, 1, 4)
+  end
+  -- (8 spare bytes: a row's last blend reads past its end)
+  local grid = core.allocate(W * H + 16, true)
+  for cy = 0, H - 1 do
+    local line = {}
+    for cx = 0, W - 1 do line[cx + 1] = math.min(255, math.floor(field[cy * W + cx] + 0.5)) end
+    core.writeBytes(grid + cy * W, line)
+    tick(W * 3)
+  end
+  return grid
+end
+
+-- Each terrain sheet's field for the map's orientation, built in the background (a slice a
+-- frame) after a map start (a new game or a load drops them): the orientation shown first, then
+-- the other three, so turning the map finds them ready. Sheets with the same terrain share one;
+-- a sheet whose field is not ready yet stays hidden (FIELD_READY).
+local fieldJob          -- the coroutine building what is missing
+local function fieldKey(tr)
+  return table.concat({ tr.wet, tr.near, tr.highLo or "", tr.highHi or "", tr.dunes or 1 }, "/")
+end
+local function buildMissing()
+  local order = { u32(A.orientation), 0, 6, 4, 2 }
+  for _, o in ipairs(order) do
+    if ORIENT[o] then
+      for _, sh in ipairs(LIVE) do
+        local f = sh.terrain and F[sh]
+        if f and not f.grid[o] then
+          if not f.factor then f.factor = tileFactors(sh.terrain) end
+          if not CELLS[o] then CELLS[o] = cellPlaces(o) end
+          f.grid[o] = buildField(f.factor, o)
+        end
+      end
+    end
+  end
+end
+
+updateFields = function()
+  if not A.logic then return end
+  local orientation = u32(A.orientation)
+  local missing = false
+  for slot, sh in ipairs(LIVE) do
+    if sh.terrain then
+      local f = F[sh]
+      if not f then
+        local key = fieldKey(sh.terrain)
+        for _, o in pairs(F) do
+          if o.key == key then f = o end
+        end
+        f = f or { key = key, grid = {} }
+        F[sh] = f
+      end
+      local grid = f.grid[orientation]
+      FIELD_READY[slot] = grid ~= nil
+      if grid then
+        w32(SHEETS + (slot - 1) * templates.SHEET_SIZE + 64, grid)
+      else
+        missing = true
+      end
+      if not f.grid[0] or not f.grid[2] or not f.grid[4] or not f.grid[6] then missing = true end
+    end
+  end
+  if missing then
+    if not fieldJob or coroutine.status(fieldJob) == "dead" then fieldJob = coroutine.create(buildMissing) end
+    fieldTicks = 0
+    local ok, err = coroutine.resume(fieldJob)
+    if not ok then
+      fieldJob = nil
+      error(err)
+    end
+  end
+end
+
+dropFields = function()
+  local freed = {}
+  for slot, sh in ipairs(LIVE) do
+    local f = F[sh]
+    if f then
+      w32(SHEETS + (slot - 1) * templates.SHEET_SIZE + 64, 0)
+      if not freed[f] then
+        freed[f] = true
+        for _, grid in pairs(f.grid) do core.deallocate(grid) end
+      end
+      F[sh] = nil
+    end
+    FIELD_READY[slot] = nil
+  end
+  BASE, CELLS, fieldJob = nil, {}, nil
+end
+
+-- The tiles' logic layer, heights, the height lift table and the map orientation, bound only
+-- for a weather with terrain sheets.
+local function bindTerrain()
+  local layers, lift, orientation = scan("layers"), scan("lift"), scan("orientation")
+  A.heights, A.lift = u32(lift + 10), u32(lift + 17)
+  A.orientation = u32(orientation + 1)
+  A.logic = u32(layers + 3)
+end
+
+---------------------------------------------------------------------------------------
+-- layer shares, trees
+---------------------------------------------------------------------------------------
+
+-- Each layer's share of new particles and its opacity follow the state's layer weights, so a
+-- state can turn rain into hail: old particles fade with their layer, new ones take the new mix.
+local layerKey = {}
+stepLayers = function(c)
+  local total, weights = 0, {}
+  for i, l in ipairs(W.layers) do
+    weights[i] = c["l" .. i] or 1
+    total = total + l.share * weights[i]
+  end
+  local cum, key = 0, {}
+  for i, l in ipairs(W.layers) do
+    local L = D + OFF.LAYERS + (i - 1) * templates.LAYER_SIZE
+    cum = cum + l.share * weights[i]
+    local bound
+    if total <= 0 then
+      bound = math.floor(i / #W.layers * 0x10000)
+    else
+      bound = math.floor(cum / total * 0x10000)
+    end
+    if i == #W.layers then bound = 0x10000 end
+    local alpha = math.floor(l.alpha * weights[i] * 1024 + 0.5)
+    if layerKey[i] ~= bound * 2048 + alpha then
+      layerKey[i] = bound * 2048 + alpha
+      w32(L + 0, bound)
+      w32(L + 24, alpha)
+    end
+  end
+end
+
+-- The game's wind: trees and flags sway by a table of 40 strengths the game steps through.
+-- At `trees` above 0 more and more of them become strong (2), and still ones sway (1) from 0.5;
+-- at 0 the game's own table is back. Only animations and the wind sound read it.
+local WIND_STEPS = 40
+local windOriginal, windLevel
+stepTrees = function(level)
+  local n = math.floor(level * WIND_STEPS + 0.5)
+  if n == windLevel then return end
+  windLevel = n
+  for i = 0, WIND_STEPS - 1 do
+    local v = windOriginal[i + 1]
+    -- the steps turn strong in a spread-out order (golden-ratio steps)
+    local rank = math.floor(((i * 0.6180339887) % 1) * WIND_STEPS)
+    if rank < n then v = 2 elseif n >= WIND_STEPS / 2 and v < 1 then v = 1 end
+    w32(A.wind + 4 * i, v)
+  end
+end
+
+local function bindWind()
+  local site = scan("wind")
+  local tbl = u32(site + 0x43)
+  windOriginal = {}
+  for i = 0, WIND_STEPS - 1 do
+    local v = u32(tbl + 4 * i)
+    if v > 3 then fail("the wind table is not where expected") end
+    windOriginal[i + 1] = v
+  end
+  A.wind = tbl
+end
+
+---------------------------------------------------------------------------------------
+-- smoke
+---------------------------------------------------------------------------------------
+
+-- Fires are entities of type 9 in state 2; every half second they are gathered into fires of
+-- neighbouring burning tiles (within 3 tiles). Each fire sends up puffs: more of them, bigger,
+-- rising faster and living longer the more tiles burn, so a large fire has a thick, tall column.
+local SMOKE             -- the puffs' slots
+local FIRES             -- the fires that shimmer (templates.FIRE_MAX x 16 bytes; heat.fire)
+local ENTITY_SIZE, ENTITY_FIRE, ENTITY_ACTIVE = 0xE8, 9, 2
+local smokeFires = {}   -- { x, y (world px), n (burning tiles), carry (puffs owed) }
+local smokeScan = nil   -- when the fires were last gathered
+local smokeSlot = 0
+local smokeChecked = false
+
+local function bindFires()
+  -- burning buildings smoke twice as much: the tiles' building layer, read from the tunneller
+  -- update, else 0x9D850 after the logic layer (OpenSHC's TileMapState: BuildingLayer +0x2029B0,
+  -- LogicLayer +0x165160; the same in both exes; Improved Tunnelers patches the tunneller update)
+  local ok, site = pcall(scan, "buildings")
+  if ok and u32(site + 0x8E3) & 0xFFFFFFFF == 0x450CB70F then
+    A.buildings = u32(site + 0x8E7)
+  else
+    local ok2, layers = pcall(scan, "layers")
+    if ok2 then
+      A.buildings = u32(layers + 3) + 0x9D850
+    else
+      log(WARNING, "Map Weather: burning buildings smoke like other fires (their tile layer was not found)")
+    end
+  end
+  local counter = u32(scan("fires") + 11)
+  A.fires = counter - 0x10
+  -- the entity array's length (Extreme has twice the vanilla 3000)
+  A.entityMax = 3000
+  local okMax, at = pcall(scan, "entityMax")
+  if okMax then
+    local v = u32(at + 12)
+    if v >= 3000 and v <= 20000 then A.entityMax = v end
+  else
+    log(WARNING, "Map Weather: the entity array's length was not found, fires past 3000 entities make no smoke")
+  end
+  local count = u32(A.fires + 4)
+  if count > A.entityMax then
+    A.fires = nil
+    fail("the entities are not where expected")
+  end
+end
+
+-- the world place (pixels of the normal view, on the view's axes) of a tile's top
+local function tileWorld(t)
+  local O = ORIENT[u32(A.orientation)] or ORIENT[0]
+  local x, y = tileX[t], tileY[t]
+  local h = core.readByte(A.heights + t) & 0xFF
+  return O.x + O.xd * (x - y) + O.xs * (x + y),
+    O.y + O.yd * (x - y) + O.ys * (x + y) - s32(A.lift + 4 * h)
+end
+
+local function gatherFires()
+  squarePlaces()
+  local cells, list = {}, {}
+  local count = math.min(A.entityMax or 3000, u32(A.fires + 4))
+  -- in the map editor a fire entity may sit in another state than in a match (a save opened
+  -- there): any but an empty one counts; what it finds is logged once
+  local editor = u32(A.gamemode) == 1
+  local seenStates = editor and not A.fireLogged and {} or nil
+  for i = 1, count - 1 do
+    local e = A.fires + 0x14 + i * ENTITY_SIZE
+    local st = core.readInteger(e + 0x28)
+    local kind, state = (st >> 16) & 0xFFFF, st & 0xFFFF
+    if seenStates and kind == ENTITY_FIRE then seenStates[state] = (seenStates[state] or 0) + 1 end
+    if kind == ENTITY_FIRE and (state == ENTITY_ACTIVE or (editor and state ~= 0)) then
+      local t = u32(e + 0x4C)
+      if t < TILES and not smokeChecked then
+        -- once: does the entity's own tile x / y agree with its tile number?
+        smokeChecked = true
+        local ex, ey = core.readSmallInteger(e + 0x44), core.readSmallInteger(e + 0x46)
+        if ex ~= tileX[t] or ey ~= tileY[t] then
+          log(WARNING, string.format("Map Weather: a fire at tile %d says x %d y %d, its place is x %d y %d",
+            t, ex, ey, tileX[t], tileY[t]))
+        end
+      end
+      if t < TILES then
+        local key = (tileY[t] // 3) * 200 + tileX[t] // 3
+        local cell = cells[key]
+        if not cell then
+          cell = { key = key, tiles = {} }
+          cells[key] = cell
+          list[#list + 1] = cell
+        end
+        cell.tiles[#cell.tiles + 1] = t
+      end
+    end
+  end
+  if seenStates then
+    A.fireLogged = true
+    local parts = {}
+    for state, n in pairs(seenStates) do parts[#parts + 1] = string.format("state %d: %d", state, n) end
+    log(INFO, string.format("Map Weather: map editor, %d entities, fire entities by state: %s, burning tiles found %d",
+      count, #parts > 0 and table.concat(parts, ", ") or "none", #list))
+  end
+  -- neighbouring cells make one fire
+  local seen, fires = {}, {}
+  for _, cell in ipairs(list) do
+    if not seen[cell] then
+      local fire = { n = 0, x = 0, y = 0, tiles = {} }
+      local stack = { cell }
+      seen[cell] = true
+      while #stack > 0 do
+        local c = table.remove(stack)
+        for _, t in ipairs(c.tiles) do
+          local wx, wy = tileWorld(t)
+          -- a burning building's tile counts twice
+          local weight = 1
+          if A.buildings and core.readSmallInteger(A.buildings + 2 * t) ~= 0 then weight = 2 end
+          fire.x, fire.y, fire.n = fire.x + wx * weight, fire.y + wy * weight, fire.n + weight
+          fire.tiles[#fire.tiles + 1] = t
+          fire.weights = fire.weights or {}
+          fire.weights[#fire.tiles] = weight
+        end
+        local cx, cy = c.key % 200, c.key // 200
+        for dy = -1, 1 do
+          for dx = -1, 1 do
+            local o = cells[(cy + dy) * 200 + cx + dx]
+            if o and not seen[o] then
+              seen[o] = true
+              stack[#stack + 1] = o
+            end
+          end
+        end
+      end
+      fire.x, fire.y = fire.x / fire.n, fire.y / fire.n
+      fire.whole = fire.n
+      -- a fire wider than about 10 tiles smokes from each 8 x 8 tile patch of it on its own (the
+      -- puffs where it burns, near the screen or not), with the whole fire's big, tall puffs
+      local x0, x1, y0, y1 = 400, -1, 400, -1
+      for _, t in ipairs(fire.tiles) do
+        x0, x1 = math.min(x0, tileX[t]), math.max(x1, tileX[t])
+        y0, y1 = math.min(y0, tileY[t]), math.max(y1, tileY[t])
+      end
+      if x1 - x0 > 9 or y1 - y0 > 9 then
+        local patches, order = {}, {}
+        for k, t in ipairs(fire.tiles) do
+          local key = (tileY[t] // 8) * 100 + tileX[t] // 8
+          local p = patches[key]
+          if not p then
+            p = { n = 0, x = 0, y = 0, tiles = {}, weights = {}, whole = fire.n }
+            patches[key] = p
+            order[#order + 1] = p
+          end
+          local w = fire.weights[k]
+          local wx, wy = tileWorld(t)
+          p.x, p.y, p.n = p.x + wx * w, p.y + wy * w, p.n + w
+          p.tiles[#p.tiles + 1] = t
+          p.weights[#p.tiles] = w
+        end
+        for _, p in ipairs(order) do
+          p.x, p.y = p.x / p.n, p.y / p.n
+          fires[#fires + 1] = p
+        end
+      else
+        fires[#fires + 1] = fire
+      end
+    end
+  end
+  -- keep each fire's owed puffs and how long it has burnt from where it was before (the one
+  -- that burnt longest when fires merge)
+  for _, f in ipairs(fires) do
+    for _, o in ipairs(smokeFires) do
+      if math.abs(o.x - f.x) < 96 and math.abs(o.y - f.y) < 96 and (not f.age or o.age > f.age) then
+        f.carry, f.age, f.wasInView, f.known = o.carry, o.age, o.inView, true
+      end
+    end
+    f.carry = f.carry or rand()
+    f.age = f.age or 0
+  end
+  smokeFires = fires
+end
+
+-- A new puff of fire f; with age (0..1) one that has already lived that share of its life, risen,
+-- drifted and grown as far (a column that was there before the map loaded).
+-- A fire's smoke builds up while it burns: its heat rises from 0.35 to 1 over its first 45 s
+-- (game time), and puffs then live longer (a taller column) and are thicker.
+local function heat(f) return math.min(1, 0.35 + f.age / 45 * 0.65) end
+
+-- a fire's puffs: their life in seconds, start radius and rise (world px a second)
+local function puffLife(f)
+  return (5 + 2.5 * math.min(math.sqrt(f.whole or f.n), 6)) * W.smoke.height * (0.6 + 0.4 * heat(f))
+end
+local function puffRadius(f)
+  local whole = math.sqrt(f.whole or f.n)
+  return math.min(128, 9 + 3.5 * math.min(whole, 8) + 7 * math.max(0, whole - 8))
+end
+local function puffRise(f) return 16 + 4 * math.min(math.sqrt(f.whole or f.n), 6) end
+
+-- How thick a fire's smoke is: the puffs it keeps alive cover its column (as wide as the fire and
+-- its puffs, as tall as they rise in their life) as thickly as a one-tile fire's puffs cover its
+-- own, and a bigger fire's up to 30 % thicker. So a burning building does not take all the
+-- puffs: big fires get bigger puffs, not many more. Returns puffs a second, before its share.
+local function columnArea(n, life, r0, rise)
+  local width = 2 * r0 + 2 * (12 + 0.3 * r0) + 20 * (math.sqrt(n) - 1)
+  return width * life * rise / (r0 * r0)
+end
+local function puffRate(f)
+  local one = { n = 1, age = f.age }
+  local life = puffLife(f)
+  local k = columnArea(f.n, life, puffRadius(f), puffRise(f))
+    / columnArea(1, puffLife(one), puffRadius(one), puffRise(one))
+  local thicker = 1 + 0.3 * math.max(0, math.min(1, (math.sqrt(f.whole or f.n) - 1) / 6))
+  -- (a huge fire's puffs are so big that it would need only a few: at least 0.3 x the square root
+  -- of its tiles x a one-tile fire's, so it stays evenly covered)
+  local base = W.smoke.rate * 1.35 * puffLife(one)
+  return math.max(base * k * thicker, base * 0.3 * math.sqrt(f.n)) / life
+end
+
+-- A puff's opacity, so the column stays see-through: its puffs overlap about k deep (the puffs
+-- alive x their mean area, 2.25 x the start radius as they grow, over the column), and each is
+-- as opaque as makes k of them, at half cover on average (soft edges), add up to the column's
+-- thickness: 1.3 x `alpha` (how opaque a big fire's column is at most; 0.45 at 0.35), 15 % less for small fires, times
+-- the fire's build-up;
+-- at most 0.6 a puff.
+local function puffAlpha(f)
+  local r0, life = puffRadius(f), puffLife(f)
+  local mean = 2.25 * r0
+  local width = 2 * mean + 2 * (12 + 0.3 * r0) + 20 * (math.sqrt(f.n) - 1)
+  local height = life * puffRise(f) + mean
+  local alive = puffRate(f) * (f.share or 1) * life
+  local k = alive * math.pi * mean * mean / (width * height)
+  local dense = math.max(0, math.min(1, (math.sqrt(f.whole or f.n) - 1) / 6))
+  local thick = math.min(0.85, 1.3 * W.smoke.alpha) * (0.85 + 0.15 * dense) * (0.55 + 0.45 * heat(f))
+  return math.min(0.6, 2 * (1 - (1 - thick) ^ (1 / math.max(k, 1))))
+end
+
+-- each live puff's tile and that tile's world place when it rose (so it can follow a turn)
+local puffBase = {}
+
+-- A fire's puffs rise from its burning tiles at random (a building's tile twice as often), so
+-- smoke covers the whole fire; the more tiles burn, the bigger they are.
+local function newPuff(f, age)
+  local S2 = W.smoke
+  local max = S2.max
+  for _ = 1, max do
+    smokeSlot = smokeSlot % max + 1
+    local at = SMOKE + (smokeSlot - 1) * templates.SMOKE_SIZE
+    if u32(at + 24) == 0 then
+      local pick = rand() * f.n
+      local tile, weight = f.tiles[#f.tiles], f.weights[#f.tiles]
+      for i, t in ipairs(f.tiles) do
+        pick = pick - f.weights[i]
+        if pick < 0 then
+          tile, weight = t, f.weights[i]
+          break
+        end
+      end
+      local bx, by = tileWorld(tile)
+      puffBase[smokeSlot] = { tile = tile, x = bx, y = by }
+      -- a building burns from its roof
+      if weight > 1 then by = by - 24 end
+      -- a large fire's puffs are bigger (up to about 20 tiles across when grown) and denser, so
+      -- the same number of puffs covers it
+      local whole = math.sqrt(f.whole or f.n)
+      local size = math.min(whole, 8)
+      local big = math.max(0, math.min(1, (whole - 4) / 12))
+      local r0 = puffRadius(f)
+      local spread = 12 + r0 * 0.3
+      local life = puffLife(f) * between(0.8, 1.2) * 1000
+      local ms = (age or 0) * life
+      local r = r0 * between(0.8, 1.2)
+      local grow = r0 * between(2, 3) / life
+      local rise = puffRise(f) * between(0.8, 1.2) / 1000
+      local drift = between(0.6, 1)
+      local wind = s32(D + OFF.WIND) / 65536 * drift
+      w32(at, fix(bx + between(-spread, spread) + wind * ms))
+      w32(at + 4, fix(by - 12 + between(-spread, spread) * 0.5 - rise * ms))
+      w32(at + 8, fix(r + grow * ms))
+      -- grows to 3 to 4 times its start over its life
+      w32(at + 12, fix(grow))
+      w32(at + 16, fix(rise))
+      w32(at + 20, math.floor(ms))
+      w32(at + 32, fix(drift))
+      -- so the column stays see-through (see puffAlpha)
+      w32(at + 28, math.floor(puffAlpha(f) * 1024 + 0.5))
+      w32(at + 24, math.floor(life))
+      return
+    end
+  end
+end
+
+-- The map turned: every fire's place for the new orientation, and each puff moved with the tile
+-- it rose from, keeping its offset (rise and drift stay up and sideways on the screen).
+local smokeOrient
+local function turnSmoke()
+  for _, f in ipairs(smokeFires) do
+    local x, y = 0, 0
+    for i, t in ipairs(f.tiles) do
+      local wx, wy = tileWorld(t)
+      local weight = f.weights[i]
+      x, y = x + wx * weight, y + wy * weight
+    end
+    f.x, f.y = x / f.n, y / f.n
+  end
+  for k = 1, W.smoke.max do
+    local at = SMOKE + (k - 1) * templates.SMOKE_SIZE
+    local base = puffBase[k]
+    if u32(at + 24) ~= 0 then
+      if base then
+        local nx, ny = tileWorld(base.tile)
+        w32(at, s32(at) + fix(nx - base.x))
+        w32(at + 4, s32(at + 4) + fix(ny - base.y))
+        base.x, base.y = nx, ny
+      else
+        w32(at + 24, 0)
+      end
+    end
+  end
+end
+
+stepSmoke = function(t)
+  local orient = u32(A.orientation)
+  if smokeOrient and orient ~= smokeOrient then turnSmoke() end
+  smokeOrient = orient
+  if not smokeScan or t - smokeScan >= 0.5 or t < smokeScan then
+    local first = smokeScan == nil
+    smokeScan = t
+    gatherFires()
+    A.heatBlobs = nil
+    -- each fire's share of the slots: what it wants (puffs a second x their life), scaled down
+    -- together when all of them want more than there are; a fire that gets less makes up for
+    -- it with thicker puffs
+    -- only fires on or near the screen share the puffs (a column rises up to some 800 px above
+    -- its fire, so fires below the screen count too); the rest get none, so a map full of fires
+    -- does not spread the puffs where nobody looks
+    local ze = u32(D + OFF.ZE) / 65536
+    if ze < 0.05 then ze = 1 end
+    local vx, vy = s32(D + OFF.VWX), s32(D + OFF.VWY)
+    local vw, vh = u32(D + OFF.PW) / ze, u32(D + OFF.PH) / ze
+    local want = 0
+    for _, f in ipairs(smokeFires) do
+      if first then f.age = 45 end
+      local reach = puffRadius(f) * 3 + 150
+      f.inView = f.x > vx - reach and f.x < vx + vw + reach and f.y > vy - 200 and f.y < vy + vh + 900
+      f.want = f.inView and puffRate(f) * puffLife(f) * 1.2 or 0
+      want = want + f.want
+    end
+    local k = want > W.smoke.max * 0.9 and W.smoke.max * 0.9 / want or 1
+    for _, f in ipairs(smokeFires) do
+      f.share = f.inView and k or 0
+      f.boost = math.min(2.5, 1 / k)
+    end
+    -- the first look after a start or a load, or a fire that came into view: its column as it
+    -- would be by now
+    for _, f in ipairs(smokeFires) do
+      if f.inView and (first or (f.known and not f.wasInView)) then
+        for _ = 1, math.floor(puffRate(f) * f.share * puffLife(f)) do newPuff(f, rand()) end
+      end
+    end
+  end
+  if FIRES then
+    -- the hot air over the fires: a small fire's centred above it, wider and stronger the more it
+    -- burns; a larger one's over each 4 x 4 tile patch of its burning tiles, so all of a big fire
+    -- shimmers; the biggest patches first when there are more than FIRE_MAX
+    if not A.heatBlobs then
+      local blobs = {}
+      for _, f in ipairs(smokeFires) do
+        if f.n <= 8 then
+          blobs[#blobs + 1] = { f = f, x = f.x, y = f.y, n = f.n }
+        else
+          local patches, order = {}, {}
+          for k, t in ipairs(f.tiles) do
+            local key = (tileY[t] // 4) * 100 + tileX[t] // 4
+            local p = patches[key]
+            if not p then
+              p = { f = f, x = 0, y = 0, n = 0 }
+              patches[key] = p
+              order[#order + 1] = p
+            end
+            local w = f.weights and f.weights[k] or 1
+            local wx, wy = tileWorld(t)
+            p.x, p.y, p.n = p.x + wx * w, p.y + wy * w, p.n + w
+          end
+          for _, p in ipairs(order) do
+            p.x, p.y = p.x / p.n, p.y / p.n
+            blobs[#blobs + 1] = p
+          end
+        end
+      end
+      table.sort(blobs, function(a, b) return a.n > b.n end)
+      A.heatBlobs = blobs
+    end
+    local n = 0
+    for _, b in ipairs(A.heatBlobs) do
+      if n >= templates.FIRE_MAX then break end
+      local size = math.min(math.sqrt(b.n), 8)
+      local at = FIRES + n * 16
+      w32(at, fix(b.x))
+      w32(at + 4, fix(b.y - 20 - 6 * size))
+      w32(at + 8, fix(math.min(220, 40 + 18 * size)))
+      w32(at + 12, math.floor(255 * W.heat.fire * math.min(1, 0.4 + 0.6 * heat(b.f)) + 0.5))
+      n = n + 1
+    end
+    w32(D + OFF.NFIRE, n)
+  end
+  local dt = S.smokeT and t - S.smokeT or 0
+  S.smokeT = t
+  if dt <= 0 or dt > 1 then return end
+  -- in game time
+  dt = dt * gameRate()
+  for _, f in ipairs(smokeFires) do
+    f.age = f.age + dt
+    -- puffs a second: rate x (1 + 0.35 per tile), at most 12, times its share of the slots
+    f.carry = f.carry + puffRate(f) * (f.share or 1) * dt
+    while f.carry >= 1 do
+      f.carry = f.carry - 1
+      newPuff(f)
+    end
+  end
+end
+
+clearSmoke = function()
+  smokeFires, smokeScan, S.smokeT = {}, nil, nil
+  A.heatBlobs = nil
+  if FIRES then w32(D + OFF.NFIRE, 0) end
+  puffBase = {}
+  if SMOKE then
+    for k = 1, W.smoke.max do w32(SMOKE + (k - 1) * templates.SMOKE_SIZE + 24, 0) end
+  end
+end
+
+-- A smoke sprite as RGBA rows, at most 128 pixels a side (box-shrunk): PNG, or a 32-bit
+-- uncompressed TGA. Returns w, h, and r, g, b, a tables indexed y * w + x.
+local function loadSprite(path)
+  local f = io.open(path, "rb")
+  if not f then fail("cannot open " .. path) end
+  local data = f:read("a")
+  f:close()
+  local w, h, px
+  if data:sub(1, 8) == "\137PNG\r\n\26\n" then
+    local png = require("png")
+    local img = png.decodeBytes(data)
+    w, h, px = img.width, img.height, png.pixels(img)
+  else
+    if #data < 18 then fail(path .. " is not a PNG or TGA file") end
+    local idLength, colorMap, kind = data:byte(1, 3)
+    local tw, th, bpp, desc = string.unpack("<I2I2BB", data, 13)
+    if colorMap ~= 0 or kind ~= 2 or bpp ~= 32 then fail(path .. " must be a PNG or a 32-bit uncompressed TGA") end
+    local first = 19 + idLength
+    if #data < first + tw * th * 4 - 1 then fail(path .. " is cut short") end
+    local topDown = desc & 0x20 ~= 0
+    w, h = tw, th
+    px = function(x, y)
+      local at = first + ((topDown and y or th - 1 - y) * tw + x) * 4
+      local b, g, r, a = data:byte(at, at + 3)
+      return r, g, b, a
+    end
+  end
+  -- shrink to at most 128 a side, averaging colour by alpha
+  local k = math.max(1, math.ceil(math.max(w, h) / 128))
+  local sw, sh = w // k, h // k
+  if sw < 1 or sh < 1 then fail(path .. " is too small") end
+  local R, G, B, A2 = {}, {}, {}, {}
+  for y = 0, sh - 1 do
+    for x = 0, sw - 1 do
+      local sr, sg, sb, sa = 0, 0, 0, 0
+      for yy = y * k, y * k + k - 1 do
+        for xx = x * k, x * k + k - 1 do
+          local r, g, b, a = px(xx, yy)
+          sr, sg, sb, sa = sr + r * a, sg + g * a, sb + b * a, sa + a
+        end
+      end
+      local i = y * sw + x
+      if sa > 0 then R[i], G[i], B[i] = sr / sa, sg / sa, sb / sa else R[i], G[i], B[i] = 0, 0, 0 end
+      A2[i] = sa / (k * k)
+    end
+  end
+  return sw, sh, R, G, B, A2
+end
+
+-- The puffs' slots and their pictures at radius 1 to SMOKE_MAXR (2 r + 1 pixels a side): the
+-- sprite shrunk to that size (each pixel averages the sprite pixels it covers, colour weighted
+-- by alpha), or without one a soft disc of the smoke colour, coverage (1 - d^2)^2. One picture:
+-- +0 coverage bytes (0..255), +4 its 565 colour words, +8 its 555 colour words.
+local function installSmoke(values)
+  SMOKE = core.allocate(W.smoke.max * templates.SMOKE_SIZE, true)
+  local c = W.smoke.color
+  local sw, sh, R, G, B, A2
+  if W.smoke.sprite then
+    local ok, a1, a2, a3, a4, a5, a6 = pcall(loadSprite, W.smoke.sprite)
+    if ok then
+      sw, sh, R, G, B, A2 = a1, a2, a3, a4, a5, a6
+    else
+      log(ERROR, "Map Weather: the smoke sprite is not used: " .. tostring(a1))
+    end
+  end
+  local masks = core.allocate(4 * (templates.SMOKE_MAXR + 1), true)
+  for r = 1, templates.SMOKE_MAXR do
+    local n = 2 * r + 1
+    local cover = core.allocate(n * n + 16, true)
+    local c565 = core.allocate(2 * n * n + 32, true)
+    local c555 = core.allocate(2 * n * n + 32, true)
+    for y = 0, n - 1 do
+      local arow, w1, w2 = {}, {}, {}
+      for x = 0, n - 1 do
+        local cr, cg, cb, ca
+        if sw then
+          -- the sprite pixels under this one
+          local x0, x1 = x * sw // n, math.max(x * sw // n + 1, (x + 1) * sw // n)
+          local y0, y1 = y * sh // n, math.max(y * sh // n + 1, (y + 1) * sh // n)
+          local sr, sg, sb, sa, cnt = 0, 0, 0, 0, 0
+          for yy = y0, y1 - 1 do
+            for xx = x0, x1 - 1 do
+              local i = yy * sw + xx
+              local a = A2[i]
+              sr, sg, sb, sa, cnt = sr + R[i] * a, sg + G[i] * a, sb + B[i] * a, sa + a, cnt + 1
+            end
+          end
+          if sa > 0 then cr, cg, cb = sr / sa, sg / sa, sb / sa else cr, cg, cb = 0, 0, 0 end
+          ca = sa / cnt
+        else
+          local dx, dy = (x - r) / (r + 0.5), (y - r) / (r + 0.5)
+          local d2 = dx * dx + dy * dy
+          cr, cg, cb = c[1], c[2], c[3]
+          ca = d2 < 1 and 255 * (1 - d2) ^ 2 or 0
+        end
+        local ri, gi, bi = math.floor(cr + 0.5), math.floor(cg + 0.5), math.floor(cb + 0.5)
+        arow[x + 1] = math.max(0, math.min(255, math.floor(ca + 0.5)))
+        local v1 = ((ri >> 3) << 11) | ((gi >> 2) << 5) | (bi >> 3)
+        local v2 = ((ri >> 3) << 10) | ((gi >> 3) << 5) | (bi >> 3)
+        w1[2 * x + 1], w1[2 * x + 2] = v1 & 0xFF, v1 >> 8
+        w2[2 * x + 1], w2[2 * x + 2] = v2 & 0xFF, v2 >> 8
+      end
+      core.writeBytes(cover + y * n, arow)
+      core.writeBytes(c565 + 2 * y * n, w1)
+      core.writeBytes(c555 + 2 * y * n, w2)
+    end
+    local m = core.allocate(12, true)
+    w32(m, cover)
+    w32(m + 4, c565)
+    w32(m + 8, c555)
+    w32(masks + 4 * r, m)
+  end
+  w32(masks, u32(masks + 4))
+  values.SMOKE, values.NSMOKE, values.SMOKE_SIZE = SMOKE, W.smoke.max, templates.SMOKE_SIZE
+  values.SMASKS, values.SMOKE_MAXR = masks, templates.SMOKE_MAXR
+  values.SMOKE_BIGR = templates.SMOKE_BIGR
+  values.SBUFC = core.allocate(SURF_W + 32, true)
+  values.SBUFK = core.allocate(2 * SURF_W + 64, true)
+  values.SMOKE_XK = blendConstants(c)
+end
+
+---------------------------------------------------------------------------------------
+-- sounds
+---------------------------------------------------------------------------------------
+
+-- Each sound is one Miles sample of the game's own digital driver, looping its WAV file. Its
+-- volume: the state's strength x `volume` x the zoom (`far` zoomed out to 1 zoomed in, between
+-- the two `zoom` values) x the game's effects volume. While it is heard its loop count is kept
+-- at 2 every step, so when the map is no longer drawn (the main menu) it stops within two loops.
+local SAMPLE_PLAYING = 4
+local SOUNDS = {}       -- by index: { image, size, handle, volume }
+local miles             -- calls a Miles import: miles(import, a, b, c, d, e)
+local soundSuffix
+
+local function bindSound()
+  local manager = u32(scan("soundManager") + 3)
+  local volume, file = scan("soundVolume"), scan("soundFile")
+  local status, alloc = scan("soundStatus"), scan("soundAlloc")
+  scan("soundDriver")
+  A.sound = {
+    manager = manager, master = u32(volume + 0x30),
+    setVolume = u32(volume + 0x5A), setLoops = u32(volume + 0x8B),
+    setFile = u32(file + 0x3F), start = u32(file + 0x59),
+    status = u32(status + 0x29), allocate = u32(alloc + 0x0F),
+  }
+  if A.sound.master > 0x10000 then fail("the effects volume is not where expected") end
+  -- calls a stdcall import with up to five arguments: [ebp+8] the import slot, then the
+  -- arguments; extra pushed arguments are dropped by restoring esp
+  local stub = core.allocateCode({
+    0x55, 0x8B, 0xEC,                   -- push ebp; mov ebp, esp
+    0xFF, 0x75, 0x1C, 0xFF, 0x75, 0x18, 0xFF, 0x75, 0x14, 0xFF, 0x75, 0x10, 0xFF, 0x75, 0x0C,
+    0x8B, 0x45, 0x08, 0xFF, 0x10,       -- mov eax, [ebp+8]; call [eax]
+    0x8B, 0xE5, 0x5D, 0xC3,             -- mov esp, ebp; pop ebp; ret
+  })
+  miles = core.exposeCode(stub, 6, 0)
+  soundSuffix = core.allocate(8, true)
+  core.writeBytes(soundSuffix, { 0x2E, 0x77, 0x61, 0x76, 0 })    -- ".wav"
+end
+
+-- One of a sound's files, read into memory once; nil with one ERROR when it does not load.
+local function loadSound(so, file)
+  local f = io.open(file, "rb")
+  if not f then
+    log(ERROR, "Map Weather: sound " .. so.name .. " skips " .. file .. ": cannot open it")
+    return nil
+  end
+  local data = f:read("a")
+  f:close()
+  if #data < 44 or data:sub(1, 4) ~= "RIFF" or data:sub(9, 12) ~= "WAVE" then
+    log(ERROR, "Map Weather: sound " .. so.name .. " skips " .. file .. ": not a WAV file")
+    return nil
+  end
+  -- its length in seconds: the data chunk over the byte rate
+  local seconds, at = nil, 13
+  local rate
+  while at + 7 <= #data do
+    local id, size = data:sub(at, at + 3), string.unpack("<I4", data, at + 4)
+    if id == "fmt " then rate = string.unpack("<I4", data, at + 16) end
+    if id == "data" then
+      if rate and rate > 0 then seconds = size / rate end
+      break
+    end
+    at = at + 8 + size + (size & 1)
+  end
+  local image = core.allocate(#data, true)
+  local chunk = 4096
+  for at2 = 1, #data, chunk do
+    core.writeBytes(image + at2 - 1, { data:byte(at2, math.min(#data, at2 + chunk - 1)) })
+  end
+  return { image = image, size = #data, seconds = seconds or 5, file = file:match("[^/\\]+$") or file }
+end
+
+local function soundZoom(so)
+  local z = u32(V.zoom) / 65536
+  if V.zoomedOut and u32(V.zoomedOut) ~= 0 and z >= 1 then z = z / 2 end
+  if so.zoomHi <= so.zoomLo then return z >= so.zoomHi and 1 or so.far end
+  local k = smooth((z - so.zoomLo) / (so.zoomHi - so.zoomLo))
+  return so.far + (1 - so.far) * k
+end
+
+-- Silent while the game is paused; QUIET (the main loop, once the map is not drawn) silences
+-- them at once. A sound of one file loops it; of several, each run plays one file once and the
+-- next run picks another at random.
+local function setSampleVolume(d, v)
+  if d.handle and d.volume ~= v then
+    miles(A.sound.setVolume, d.handle, v, 0, 0, 0)
+    d.volume = v
+  end
+end
+
+quietSounds = function()
+  if not A.sound then return end
+  for _, d in pairs(SOUNDS) do
+    for _, h in pairs(d.handles) do setSampleVolume(h, 0) end
+  end
+  if THUNDER then
+    for _, h in pairs(THUNDER.handles) do setSampleVolume(h, 0) end
+  end
+end
+
+stepSounds = function(c)
+  local snd = A.sound
+  local on = u32(snd.manager + 8) ~= 0 and not isPaused()
+  local driver = u32(snd.manager + 4)
+  local master = on and math.max(0, math.min(100, u32(snd.manager + snd.master))) / 100 or 0
+  local now = u32(D + OFF.NOW) / 1000
+  for k, so in ipairs(W.sounds) do
+    local d = SOUNDS[k]
+    if d then
+      local v = math.floor(c["a" .. k] * so.volume * soundZoom(so) * master * 127 + 0.5)
+      local multi = #d.clips > 1
+      for slot = 1, multi and 2 or 1 do
+        local h = d.handles[slot]
+        if h and h.driver ~= driver then d.handles[slot] = nil end
+      end
+      if v > 0 and driver ~= 0 then
+        local h = d.handles[d.cur]
+        if not h then
+          local handle = miles(snd.allocate, driver, 0, 0, 0, 0)
+          if handle ~= 0 then
+            h = { handle = handle, driver = driver }
+            d.handles[d.cur] = h
+          elseif multi and d.handles[3 - d.cur] then
+            d.cur = 3 - d.cur
+            h = d.handles[d.cur]
+          elseif not d.warnedFirst then
+            d.warnedFirst = true
+            log(WARNING, "Map Weather: sound " .. so.name .. " found no free sample; it waits for one")
+          end
+        end
+        if h then
+          local playing = miles(snd.status, h.handle, 0, 0, 0, 0) == SAMPLE_PLAYING
+          if not multi then
+            -- one file: it loops
+            if not playing then
+              local clip = d.clips[1]
+              miles(snd.setFile, h.handle, soundSuffix, clip.image, clip.size, 0)
+              miles(snd.setVolume, h.handle, v, 0, 0, 0)
+              miles(snd.setLoops, h.handle, 2, 0, 0, 0)
+              miles(snd.start, h.handle, 0, 0, 0, 0)
+              h.volume = v
+            else
+              miles(snd.setLoops, h.handle, 2, 0, 0, 0)
+            end
+          elseif not playing or now >= (d.ends or 0) - 0.3 or now < (d.started or 0) then
+            -- several: the next file starts on the other sample 0.3 s before this one ends, so
+            -- their soft ends overlap
+            if playing then
+              -- the other sample; without a free one the next file waits for this one to end
+              local other = 3 - d.cur
+              local h2 = d.handles[other]
+              if not h2 then
+                local handle = miles(snd.allocate, driver, 0, 0, 0, 0)
+                if handle ~= 0 then
+                  h2 = { handle = handle, driver = driver }
+                  d.handles[other] = h2
+                elseif not d.warned then
+                  d.warned = true
+                  log(WARNING, "Map Weather: sound " .. so.name .. " has no free sample for its second file; files play one after another")
+                end
+              end
+              if h2 then d.cur = other end
+              h = h2
+            end
+            if h then
+              local n = #d.clips
+              local pick = math.floor(rand() * n) + 1
+              if pick == d.last then pick = pick % n + 1 end
+              d.last = pick
+              local clip = d.clips[pick]
+              miles(snd.setFile, h.handle, soundSuffix, clip.image, clip.size, 0)
+              miles(snd.setVolume, h.handle, v, 0, 0, 0)
+              miles(snd.setLoops, h.handle, 1, 0, 0, 0)
+              miles(snd.start, h.handle, 0, 0, 0, 0)
+              h.volume = v
+              d.started, d.ends = now, now + clip.seconds
+              log(INFO, string.format("Map Weather: sound %s plays %s (%.1f s)", so.name, clip.file, clip.seconds))
+            end
+          end
+        end
+      end
+      for slot = 1, 2 do
+        if d.handles[slot] then setSampleVolume(d.handles[slot], v) end
+      end
+    end
+  end
+end
+
+-- thunder: a flash's clap once its delay is over (one of up to two samples)
+stepThunder = function(t)
+  if not (S.thunderAt and t >= S.thunderAt) then return end
+  S.thunderAt = nil
+  local d, snd = THUNDER, A.sound
+  if not (d and snd) or u32(snd.manager + 8) == 0 then return end
+  local driver = u32(snd.manager + 4)
+  if driver == 0 then return end
+  local master = math.max(0, math.min(100, u32(snd.manager + snd.master))) / 100
+  local v = math.floor(W.thunder.volume * S.thunderLoud * master * 127 + 0.5)
+  if v <= 0 then return end
+  for slot = 1, 2 do
+    local h = d.handles[slot]
+    if h and h.driver ~= driver then h = nil end
+    if not h then
+      local handle = miles(snd.allocate, driver, 0, 0, 0, 0)
+      if handle ~= 0 then
+        h = { handle = handle, driver = driver }
+        d.handles[slot] = h
+      end
+    end
+    if h and miles(snd.status, h.handle, 0, 0, 0, 0) ~= SAMPLE_PLAYING then
+      local n = #d.clips
+      local pick = n == 1 and 1 or math.floor(rand() * n) + 1
+      if n > 1 and pick == d.last then pick = pick % n + 1 end
+      d.last = pick
+      local clip = d.clips[pick]
+      miles(snd.setFile, h.handle, soundSuffix, clip.image, clip.size, 0)
+      miles(snd.setVolume, h.handle, v, 0, 0, 0)
+      miles(snd.setLoops, h.handle, 1, 0, 0, 0)
+      miles(snd.start, h.handle, 0, 0, 0, 0)
+      h.volume = v
+      return
+    end
+  end
+end
+
+local function installSounds()
+  local ok, err = pcall(bindSound)
+  if ok and W.thunder then
+    local clips = {}
+    for _, file in ipairs(W.thunder.files) do clips[#clips + 1] = loadSound(W.thunder, file) end
+    if #clips > 0 then THUNDER = { clips = clips, handles = {} } end
+  end
+  if not ok then
+    A.sound = nil
+    log(ERROR, "Map Weather: the sounds stay off: " .. tostring(err))
+    return
+  end
+  for k, so in ipairs(W.sounds) do
+    local clips = {}
+    for _, file in ipairs(so.files) do clips[#clips + 1] = loadSound(so, file) end
+    if #clips > 0 then
+      SOUNDS[k] = { clips = clips, handles = {}, cur = 1 }
+    else
+      log(ERROR, "Map Weather: sound " .. so.name .. " stays off: none of its files loaded")
+    end
+  end
+end
+
+---------------------------------------------------------------------------------------
+-- lens drops
+---------------------------------------------------------------------------------------
+
+local DROPS             -- the drops' slots (templates.DROP_SIZE each)
+local BEADS, RUNS, TRAILS = {}, {}, {}  -- lens shapes: sitting and running drops by size, trails
+local drops = {}        -- by slot: { kind = "bead" | "run" | "trail", r, ends, ... }
+
+-- Packs a water shape: its pixels' heights (0..255) and places, each a dword: the height in the
+-- top byte, the place in the low 24 bits (signed, in bytes of the height map from the middle:
+-- dy x PITCH / 2 + dx), after the count and the box's half side.
+local function packWater(list, box)
+  local hp = V.pitch // 2
+  local m = core.allocate(8 + 4 * #list, true)
+  w32(m, #list)
+  w32(m + 4, box)
+  for k, e in ipairs(list) do
+    w32(m + 8 + 4 * (k - 1), (e[3] << 24) | ((e[2] * hp + e[1]) & 0xFFFFFF))
+  end
+  return m
+end
+
+-- The water's height across a drop or a line, Heartfelt's smoothstep(.4, 0, d): 1 in the middle,
+-- .3 at the rim (u = 1), nothing at u = 1.5625. Every drop, droplet and line adds its heights into
+-- one height map; where the sum passes .3 there is water (smoothstep(.3, 1, sum)), so water that
+-- touches merges into one body instead of being drawn twice.
+local function waterAt(u) return smooth(1 - 0.64 * u) end
+
+-- A water drop of size r on the lens: round, its top drawn out by `stretch` radii (a little for a
+-- sitting drop, more for a running one), like the drops of BigWings' "Heartfelt" rain shader.
+local function dropShape(r, stretch)
+  local R = math.max(1, r * 0.75)
+  local top = R * (1 + stretch)
+  local taper = stretch / (1 + stretch) * 0.6
+  local wi, up = math.ceil(R * 1.6) + 1, math.ceil(top * 1.6) + 1
+  local box = math.min(templates.LENS_TW // 2 - 1, math.max(wi, up))
+  local list = {}
+  for dy = -up, wi do
+    for dx = -wi, wi do
+      local ny, wide
+      if dy >= 0 then
+        ny, wide = dy / R, 1
+      else
+        ny = dy / top
+        wide = 1 - taper * math.min(1, -ny)
+      end
+      local v = math.floor(waterAt(math.sqrt((dx / wide / R) ^ 2 + ny * ny)) * 255 + 0.5)
+      if v > 0 then list[#list + 1] = { dx, dy, v } end
+    end
+  end
+  return packWater(list, box)
+end
+
+-- A piece of the line of water a running drop leaves, `width` pixels wide, 15 high around its
+-- place and slanted by `shear` pixels across a pixel up. Pieces sit 8 pixels apart and fade up
+-- and down in a triangle, so neighbours add up to one even line.
+local TRAIL_SHEARS = 6  -- shears -1 .. 1 in steps of 1/6
+local TRAIL_WIDE = 14   -- widest line piece
+local function trailShape(width, shear)
+  local half = width * 0.5 + 0.5
+  local reach = math.ceil(math.abs(shear) * 8) + 1
+  local side = math.ceil(half * 1.6) + reach
+  local box = math.min(templates.LENS_TW // 2 - 1, math.max(side, 8))
+  local list = {}
+  for dy = -7, 7 do
+    local cx = shear * -dy
+    local weight = 1 - math.abs(dy) / 8
+    for dx = -side, side do
+      local v = math.floor(waterAt(math.abs(dx - cx) / half) * weight * 255 + 0.5)
+      if v > 0 then list[#list + 1] = { dx, dy, v } end
+    end
+  end
+  return packWater(list, box)
+end
+
+local function slotAt(slot) return DROPS + (slot - 1) * templates.DROP_SIZE end
+
+-- strength change per ms that fades a drop in or out over `ms`
+local function fadeRate(ms) return math.floor(0x100000 / ms + 0.5) end
+
+-- A place for a new drop on a w x h area, preferring the edges: the middle of the screen stays
+-- mostly clear, like a lens that the rain hits from the sides.
+local function edgeSpot(x0, x1, y0, y1, w, h)
+  local x, y
+  for _ = 1, 6 do
+    x, y = between(x0, x1), between(y0, y1)
+    local nx, ny = (x / w - 0.5) * 2, (y / h - 0.5) * 2
+    local e = math.max(math.abs(nx), math.abs(ny) * 0.9, math.sqrt(nx * nx + ny * ny) * 0.75)
+    if rand() < 0.08 + 0.92 * smooth((e - 0.35) / 0.5) then break end
+  end
+  return x, y
+end
+
+local lastFree = 0
+local function freeSlot()
+  local max = W.lens.max
+  for k = 1, max do
+    local slot = (lastFree + k - 1) % max + 1
+    if u32(slotAt(slot) + 12) == 0 then
+      drops[slot] = nil
+      lastFree = slot
+      return slot
+    end
+  end
+end
+
+local function newDrop(slot, x, y, shape, fadeIn, d)
+  local at = slotAt(slot)
+  w32(at, fix(x))
+  w32(at + 4, fix(y))
+  w32(at + 8, 0)
+  w32(at + 16, 0)
+  w32(at + 20, fadeRate(fadeIn))
+  w32(at + 12, shape)
+  drops[slot] = d
+end
+
+-- a drop's radius in pixels
+local function radius(d) return math.max(1, d.r * 0.75) end
+
+-- A running drop: changes its pace and slant now and then (and sometimes stops for a moment),
+-- meandering down, leaves a stream of water behind (now and then a small drop on it), wipes up
+-- the drops it runs into (growing from the big ones), and loses a size every 50 pixels; too
+-- small, it stops and dries up.
+local function stepRunner(slot, d, at, t, spawns)
+  local L = W.lens
+  if t >= d.paceEnds then
+    -- like Heartfelt's drops: a slow creep, then a quick dart down
+    d.dart = not d.dart
+    if d.dart then
+      d.pace, d.paceEnds = between(2.2, 3.2), t + between(0.15, 0.35)
+    else
+      d.pace, d.paceEnds = between(0.15, 0.35), t + between(0.25, 0.7)
+    end
+    -- a new slant to drift along, mostly slight, now and then a sharper one
+    d.veer = rand() < 0.2 and between(-0.25, 0.25) or between(-0.08, 0.08)
+    local size = 0.6 + 0.4 * d.r / math.max(1, L.sizeHi)
+    w32(at + 8, fix(d.speed * d.pace * size / 1000))
+  end
+  local x, y = s32(at) / 65536, s32(at + 4) / 65536
+  -- it meanders: a wave across its path (a few pixels wide, every 15 to 35 pixels down) on a
+  -- slowly drifting line
+  if y - d.wobbleY >= 2 then
+    d.baseX = (d.baseX or x) + (d.veer or 0) * (y - d.wobbleY)
+    d.waveP = (d.waveP or rand() * 6.28) + (y - d.wobbleY) / d.wave * 6.283
+    x = d.baseX + d.amp * math.sin(d.waveP + math.sin(d.waveP))
+    w32(at, fix(x))
+    d.wobbleY = y
+  end
+  local R = radius(d)
+  for s2, o in pairs(drops) do
+    if o.kind == "bead" then
+      local bat = slotAt(s2)
+      local bx, by = s32(bat) / 65536, s32(bat + 4) / 65536
+      local rb = radius(o)
+      if math.abs(bx - x) < R + rb * 0.7 and by - y > -rb and by - y < R * 1.2 + rb then
+        w32(bat + 12, 0)
+        drops[s2] = nil
+        -- it gathers the drops in its path: their water adds up (a size once it has gathered
+        -- as much as its own radius) and keeps it running farther
+        d.soak = (d.soak or 0) + (o.fine and o.r * 0.6 or o.r)
+        d.travel = math.max(0, d.travel - 20)
+        if d.soak >= d.r * 0.75 and d.r < math.min(templates.LENS_MAX, L.sizeHi + 4) then
+          d.soak = 0
+          d.r = d.r + 1
+          w32(at + 12, RUNS[d.r])
+        end
+      end
+    end
+  end
+  -- a line of water behind it, like Heartfelt's trail: starting at the drop's middle, about as
+  -- wide as its radius there, then narrowing steadily to nothing (in five to seven seconds) as
+  -- the drop moves on; its pieces sit every 8 pixels down its path
+  if not d.lineY then d.lineY, d.lineDry = y - 8, between(5, 7) end
+  while y - d.lineY >= 8 do
+    d.lineY = d.lineY + 8
+    local ty = d.lineY - R * 0.3
+    local wide = math.max(1, math.min(TRAIL_WIDE, math.floor(R * 0.95 + 0.5)))
+    local px, py = d.pieceX or x, d.pieceY or ty - 8
+    local sh = math.floor((px - x) / math.max(1, ty - py) * TRAIL_SHEARS + 0.5)
+    sh = math.max(-TRAIL_SHEARS, math.min(TRAIL_SHEARS, sh))
+    d.pieceX, d.pieceY = x, ty
+    spawns[#spawns + 1] = { x, ty, TRAILS[wide][sh], 150,
+      { kind = "trail", w = wide, sh = sh, ends = t + 0.35, dryStep = d.lineDry / wide } }
+  end
+  -- like Heartfelt: it leaves a line of droplets behind, about three radii apart and up to three
+  -- quarters of its size, which shrink as they dry
+  if y - d.trailY >= d.gap then
+    local step = y - d.trailY
+    d.trailY = y
+    d.gap = math.max(5, R * between(2.5, 3.5))
+    local r = math.max(2, math.min(templates.LENS_MAX, math.floor(d.r * between(0.5, 0.75) + 0.5)))
+    spawns[#spawns + 1] = { x + between(-0.7, 0.7), y - R * 1.3 - r, BEADS[r], 120,
+      { kind = "bead", fine = true, r = r, ends = t + between(0.3, 0.8), dryStep = between(4, 7) / r } }
+    d.travel = d.travel + step
+    if d.travel >= 120 then
+      d.travel = 0
+      d.r = d.r - 1
+      if d.r < L.sizeLo * 0.6 then
+        d.r = math.max(1, d.r)
+        d.kind, d.ends = "bead", t + between(1, 3)
+        w32(at + 8, 0)
+        w32(at + 12, BEADS[d.r])
+      else
+        w32(at + 12, RUNS[d.r])
+      end
+    end
+  end
+end
+
+-- New drops come at `rate` x strength a second, anywhere on the map area, mostly small; one that
+-- lands on a sitting drop joins it (that one grows). A drop sits for its life, then a big one
+-- (the upper half of the sizes) runs down at `slide` odds and the rest dry up; trails dry up
+-- after their own short life.
+stepDrops = function(t, strength)
+  local L = W.lens
+  local w, h = V.mapArea()
+  local dt = S.dropT and t - S.dropT or 0
+  S.dropT = t
+  if dt <= 0 or dt > 1 then return end
+  local spawns = {}
+  local big = L.sizeLo + (L.sizeHi - L.sizeLo) * 0.5
+  for slot, d in pairs(drops) do
+    local at = slotAt(slot)
+    if u32(at + 12) == 0 then
+      drops[slot] = nil
+    elseif d.kind == "run" then
+      stepRunner(slot, d, at, t, spawns)
+    elseif d.ends > 0 and t >= d.ends then
+      if d.kind == "bead" and not d.fine and d.r >= big and rand() < L.slide then
+        local y = s32(at + 4) / 65536
+        d.kind, d.speed, d.paceEnds, d.wobbleY, d.trailY, d.travel = "run",
+          between(L.speedLo, L.speedHi), t, y, y, 0
+        d.baseX, d.amp, d.wave = s32(at) / 65536, between(-5, 5), between(180, 260)
+        d.gap = 4
+        w32(at + 12, RUNS[d.r])
+      elseif d.fine and d.r > 2 then
+        -- a small drop dries by shrinking a size at a time
+        d.r = d.r - 1
+        d.ends = t + (d.dryStep or 0.5)
+        w32(at + 12, BEADS[d.r])
+      elseif d.kind == "trail" and d.w and d.w > 1 then
+        -- a line narrows as it dries
+        d.w = d.w - 1
+        d.ends = t + (d.dryStep or 1)
+        w32(at + 12, TRAILS[d.w][d.sh or 0])
+      elseif d.kind == "trail" and rand() < 0.15 then
+        -- the old stream breaks into a bead here
+        local r = math.max(2, math.min(6, (d.w or 2) // 2 + 1))
+        d.kind, d.fine, d.r, d.ends = "bead", true, r, t + between(2, 5)
+        w32(at + 12, BEADS[r])
+      else
+        d.ends = 0
+        w32(at + 20, -fadeRate(d.kind == "trail" and 2500 or 1200))
+      end
+    end
+  end
+  for _, sp in ipairs(spawns) do
+    local slot = freeSlot()
+    if not slot then break end
+    newDrop(slot, sp[1], sp[2], sp[3], sp[4], sp[5])
+  end
+  -- static droplets (Heartfelt's static layer): tiny ones (sizes 3..6) that pop up, sit, shrink
+  -- as they dry and never run; they
+  -- take at most two thirds of the slots, so the big drops always find room
+  local nf = L.fine * strength * dt
+  if nf > 0 then
+    local fine = 0
+    for _, d in pairs(drops) do if d.fine then fine = fine + 1 end end
+    while nf > 0 and fine < L.max * 3 // 4 do
+      if rand() < nf and w > 20 and h > 20 then
+        local slot = freeSlot()
+        if not slot then break end
+        local r = 3 + math.floor(rand() ^ 2 * 3.99)
+        local fx, fy = edgeSpot(8, w - 8, 8, h - 8, w, h)
+        newDrop(slot, fx, fy, BEADS[r], 100,
+          { kind = "bead", fine = true, r = r, ends = t + between(L.lifeHi, L.lifeHi * 3) })
+        fine = fine + 1
+      end
+      nf = nf - 1
+    end
+  end
+  local n = L.rate * strength * dt
+  while n > 0 do
+    if rand() < n then
+      local r = math.floor(L.sizeLo + (L.sizeHi - L.sizeLo) * rand() ^ 1.6 + 0.5)
+      local box = math.ceil(r * 0.75 * 1.8) + 3
+      if w > 2 * box + 2 and h > 2 * box + 2 then
+        local x, y = edgeSpot(box + 1, w - box - 1, box + 1, h * 0.85, w, h)
+        local joined = false
+        for s2, o in pairs(drops) do
+          if o.kind == "bead" and o.ends > 0 and not o.fine then
+            local bat = slotAt(s2)
+            local dx, dy = s32(bat) / 65536 - x, s32(bat + 4) / 65536 - y
+            local reach = radius(o) + r * 0.75
+            if dx * dx + dy * dy < reach * reach then
+              if o.r < L.sizeHi + 2 and o.r < templates.LENS_MAX then
+                o.r = o.r + 1
+                w32(bat + 12, BEADS[o.r])
+              end
+              o.ends = math.max(o.ends, t + between(L.lifeLo, L.lifeHi) * 0.5)
+              joined = true
+              break
+            end
+          end
+        end
+        if not joined then
+          local slot = freeSlot()
+          if not slot then break end
+          if rand() < 0.15 then
+            -- one already running in from above the screen's top edge, mostly near its sides
+            x = edgeSpot(box + 1, w - box - 1, 0, 0, w, 1)
+            r = math.floor(between(big, L.sizeHi) + 0.5)
+            local rr = r * 0.75
+            newDrop(slot, x, -rr * 2, RUNS[r], 200, { kind = "run", r = r, ends = 0, speed = between(L.speedLo, L.speedHi),
+              paceEnds = t, wobbleY = -rr * 2, trailY = -rr * 2, travel = 0, baseX = x, amp = between(-5, 5),
+              wave = between(180, 260), gap = 4 })
+          else
+            newDrop(slot, x, y, BEADS[r], 300, { kind = "bead", r = r, ends = t + between(L.lifeLo, L.lifeHi) })
+          end
+        end
+      end
+    end
+    n = n - 1
+  end
+end
+
+clearDrops = function()
+  drops = {}
+  S.dropT = nil
+  if DROPS then
+    for slot = 1, W.lens.max do w32(slotAt(slot) + 12, 0) end
+  end
+end
+
+-- The heat shimmer's noise map: 256 x 256 entries of two signed bytes (sideways, up-down), each
+-- smooth value noise that wraps at the map's edges: a lattice every 16 texels plus one every 8
+-- at half weight, smoothstep between the lattice points, stretched to -127..127.
+local function heatMap()
+  local N = 256
+  local function channel(seed)
+    local state = seed
+    local function r()
+      state = (state * 1103515245 + 12345) % 2147483648
+      return state / 2147483648 * 2 - 1
+    end
+    local out, lo, hi = {}, math.huge, -math.huge
+    for _, oct in ipairs({ { 16, 1 }, { 8, 0.5 } }) do
+      local step, w = oct[1], oct[2]
+      local n = N // step
+      local grid = {}
+      for k = 0, n * n - 1 do grid[k] = r() end
+      for y = 0, N - 1 do
+        local gy, fy = y // step, smooth((y % step) / step)
+        local y0, y1 = gy % n, (gy + 1) % n
+        for x = 0, N - 1 do
+          local gx, fx = x // step, smooth((x % step) / step)
+          local x0, x1 = gx % n, (gx + 1) % n
+          local top = grid[y0 * n + x0] + (grid[y0 * n + x1] - grid[y0 * n + x0]) * fx
+          local bot = grid[y1 * n + x0] + (grid[y1 * n + x1] - grid[y1 * n + x0]) * fx
+          local i = y * N + x
+          out[i] = (out[i] or 0) + (top + (bot - top) * fy) * w
+        end
+      end
+    end
+    for i = 0, N * N - 1 do
+      if out[i] < lo then lo = out[i] end
+      if out[i] > hi then hi = out[i] end
+    end
+    local mid, half = (lo + hi) / 2, math.max(1e-6, (hi - lo) / 2)
+    for i = 0, N * N - 1 do out[i] = math.floor((out[i] - mid) / half * 127 + 0.5) end
+    return out
+  end
+  local dx, dy = channel(1234567), channel(7654321)
+  local m = core.allocate(N * N * 2, true)
+  local bytes = {}
+  for i = 0, N * N - 1 do
+    bytes[2 * i + 1] = dx[i] & 0xFF
+    bytes[2 * i + 2] = dy[i] & 0xFF
+  end
+  core.writeBytes(m, bytes)
+  return m
+end
+
+-- The drops' slots and lens shapes.
+local function installLens()
+  DROPS = core.allocate(W.lens.max * templates.DROP_SIZE, true)
+  for r = 1, templates.LENS_MAX do
+    BEADS[r] = dropShape(r, 0.15)
+    RUNS[r] = dropShape(r, 0.45)
+  end
+  for w = 1, TRAIL_WIDE do
+    TRAILS[w] = {}
+    for k = -TRAIL_SHEARS, TRAIL_SHEARS do TRAILS[w][k] = trailShape(w, k / TRAIL_SHEARS) end
+  end
+end
+
+-- The sheets' data; a sheet whose texture does not load is left out with one ERROR.
+local function installSheets()
+  for _, sh in ipairs(W.sheets) do
+    local ok, tex, size, log2 = pcall(loadTexture, sh.image)
+    if ok then
+      sh.tex, sh.size, sh.log2 = tex, size, log2
+      LIVE[#LIVE + 1] = sh
+    else
+      log(ERROR, "Map Weather: sheet " .. sh.name .. " is off: " .. tostring(tex))
+    end
+  end
+  if #LIVE == 0 then return end
+  SHEETS = core.allocate(#LIVE * templates.SHEET_SIZE, true)
+  for slot, sh in ipairs(LIVE) do
+    local at = SHEETS + (slot - 1) * templates.SHEET_SIZE
+    w32(at, sh.tex)
+    w32(at + 4, sh.size - 1)
+    w32(at + 8, sh.log2)
+    if sh.zoomFull then
+      w32(at + 16, fix(sh.zoomNone))
+      w32(at + 20, fix(1 / (sh.zoomFull - sh.zoomNone)))
+    end
+    w32(at + 24, fix(sh.depth / sh.texel))
+    w32(at + 28, fix(1 / sh.texel))
+    w32(at + 32, fix(sh.wind / sh.texel))
+    -- px per 1/60 s to texels per ms
+    w32(at + 36, fix(sh.driftX * 0.06 / sh.texel))
+    w32(at + 40, fix(sh.driftY * 0.06 / sh.texel))
+    local r, g, b = math.floor(sh.color[1]), math.floor(sh.color[2]), math.floor(sh.color[3])
+    w32(at + 52, spread565(r, g, b))
+    w32(at + 56, spread555(r, g, b))
+    sh.xk = blendConstants(sh.color)
+    w32(at + 60, sh.xk)
+    sh.curve = core.allocate(64, true)
+    local plain = {}
+    for k = 0, 32 do plain[k + 1] = k end
+    core.writeBytes(sh.curve, plain)
+    w32(at + 68, sh.curve)
+    -- a sheet that fades out zooming in is a layer the view sinks through just past that zoom
+    if sh.zoomFull and sh.zoomNone > sh.zoomFull then
+      w32(at + 72, fix(1 / (sh.zoomNone * 1.1 * sh.texel)))
+    end
+  end
+end
+
+-- A sheet with `cover` thickens by the state's `cover`: its thin parts come up toward full
+-- (coverage^(1 / (1 + cover x state cover))) while its thickest stay as they are.
+coverSheets = function(cover)
+  for _, sh in ipairs(LIVE) do
+    if sh.cover > 0 then
+      local e = 1 / (1 + sh.cover * cover)
+      local key = math.floor(e * 64 + 0.5)
+      if sh.coverKey ~= key then
+        sh.coverKey = key
+        local curve = {}
+        for k = 0, 32 do curve[k + 1] = math.floor(32 * (k / 32) ^ (key / 64) + 0.5) end
+        core.writeBytes(sh.curve, curve)
+      end
+    end
+  end
+end
+
+-- A sheet with `dark` takes the colour between `color` and `dark` by the state's `shade`.
+shadeSheets = function(shade)
+  for slot, sh in ipairs(LIVE) do
+    if sh.dark then
+      local col = {}
+      for k = 1, 3 do col[k] = sh.color[k] + (sh.dark[k] - sh.color[k]) * shade end
+      local r, g, b = math.floor(col[1]), math.floor(col[2]), math.floor(col[3])
+      local key = (r >> 3) * 4096 + (g >> 2) * 32 + (b >> 3)
+      if sh.shadeKey ~= key then
+        sh.shadeKey = key
+        local at = SHEETS + (slot - 1) * templates.SHEET_SIZE
+        writeBlend(sh.xk, col)
+        w32(at + 52, spread565(r, g, b))
+        w32(at + 56, spread555(r, g, b))
+      end
+    end
+  end
 end
 
 local function install()
@@ -681,28 +3145,21 @@ local function install()
   local sine = core.allocate(256 * 4, true)
   for k = 0, 255 do w32(sine + 4 * k, fix(math.sin(2 * math.pi * k / 256))) end
 
+  local xk = blendConstants(W.color)
   local r, g, b = math.floor(W.color[1]), math.floor(W.color[2]), math.floor(W.color[3])
   w32(D + OFF.C565, spread565(r, g, b))
   w32(D + OFF.C555, spread555(r, g, b))
-  -- the SSE2 blend's constants per colour mode, eight words each, 16-byte aligned: 32, the blue,
-  -- green and red masks, blue, green, red, the kept top bit, the red shift, masks of 1 to 7 lanes
-  local xk = core.allocate(2 * 0x100 + 16, true)
-  xk = (xk + 15) & ~15
-  local function words(at, v)
-    for k = 0, 3 do w32(at + 4 * k, v | (v << 16)) end
-  end
-  local function block(at, gMask, rShift, top, cr, cg, cb)
-    for k, v in ipairs({ 32, 31, gMask, 31, cb, cg, cr, top }) do words(at + 16 * (k - 1), v) end
-    w32(at + 128, rShift)
-    for n = 1, 7 do
-      for k = 0, n - 1 do core.writeSmallInteger(at + 128 + 16 * n + 2 * k, 0xFFFF) end
-    end
-  end
-  block(xk, 63, 11, 0, r >> 3, g >> 2, b >> 3)
-  block(xk + 0x100, 31, 10, 0x8000, r >> 3, g >> 3, b >> 3)
   w32(D + OFF.NLAYERS, #W.layers)
   w32(D + OFF.RNG, 0x9E3779B9)
   w32(D + OFF.SPD, 0x10000)
+  w32(D + OFF.GSPD, 0x10000)
+  -- the blend's dither: an ordered 4 x 4 pattern, four rows of eight words (0..255)
+  local bayer = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } }
+  for row = 0, 3 do
+    for lane = 0, 7 do
+      core.writeSmallInteger(D + OFF.DITH + 16 * row + 2 * lane, bayer[row + 1][lane % 4 + 1] * 16 + 8)
+    end
+  end
   local total = 0
   for _, l in ipairs(W.layers) do total = total + l.share end
   local cum = 0
@@ -719,6 +3176,8 @@ local function install()
     w32(L + 24, math.floor(l.alpha * 1024 + 0.5))
     w32(L + 32, fix(l.sizeLo))
     w32(L + 36, fix(l.sizeHi - l.sizeLo))
+    -- its colour's blend constants (the particles' colour unless it has its own)
+    w32(L + 40, l.color and blendConstants(l.color) or xk)
   end
 
   local pad = utils.createLuaFunctionWrapper(function(registers)
@@ -726,21 +3185,111 @@ local function install()
     return registers
   end)
   -- one fully covered pixel (the core of a particle drawn smaller than at 100 %)
-  local corePixel = core.allocate(29, true)
+  local corePixel = core.allocate(33, true)
   w32(corePixel, 1)
   w32(corePixel + 4, 1)
   w32(corePixel + 8, 32)
-  core.writeBytes(corePixel + 20, { 32 })
+  core.writeBytes(corePixel + 24, { 32 })
+  -- an older Map Render has no zoom anchor: the middle
+  local noAnchor = core.allocate(4, true)
+  w32(noAnchor, 0xFFFFFFFF)
+  -- without the pause site the weather never pauses
+  local noPause = core.allocate(4, true)
+  local quiet = utils.createLuaFunctionWrapper(function(registers)
+    pcall(quietSounds)
+    return registers
+  end)
+  -- the map's orientation, so the frame a turn shows gets a step at once (sheets follow turns)
+  if not A.orientation then
+    local okO, at = pcall(scan, "orientation")
+    if okO and at then A.orientation = u32(at + 1) end
+  end
   local values = {
+    ORIENTATION = A.orientation or 0, TURN = A.orientation and 1 or 0,
     GAMEMODE = A.gamemode, TIMEGET = V.timeGetTime, RESX = V.resX, RESY = V.resY,
     HUDFLAG = V.menuBar, SURFPTR = V.surface, CAMX = V.camX, CAMY = V.camY,
     VIEWX = V.viewX, VIEWY = V.viewY, ZOOMOUT = V.zoomedOut,
     COLORMODE = V.colorMode, PITCH = V.pitch, SCALE = V.scale, ZOOM = V.zoom, SMOOTH = V.smooth,
+    ANCHORX = V.anchorX or noAnchor, ANCHORY = V.anchorY or noAnchor,
+    PAUSED = A.paused or noPause, QUIET = quiet,
     SURF_W = SURF_W, SURF_ROWS = SURF_ROWS,
     PARTS = PARTS, PARTS_DW = W.max * templates.PART_SIZE // 4, SINE = sine, PAD = pad,
     LAYER_SIZE = templates.LAYER_SIZE, MASK_MAX = templates.MASK_MAX, LIFE = templates.LIFE,
     CORE = corePixel, STORM = W.storm and 1 or 0, X565 = xk, X555 = xk + 0x100,
+    NSHEETS = 0, LIGHTNING = W.flash and 1 or 0, DRAW_SHEETS = 0, DRAW_FLASH = 0,
+    SHEET_SIZE = templates.SHEET_SIZE, FLASH_STEPS = templates.FLASH_STEPS, ZEROROW = 0, FROW = 0,
+    FIELD_W = templates.FIELD_W, FIELD_H = templates.FIELD_H, FIELD_DOWN = -templates.FIELD_TOP,
+    FIELD_SHIFT_X = templates.FIELD_SHIFT_X, FIELD_SHIFT_Y = templates.FIELD_SHIFT_Y,
+    NDROPS = 0, DRAW_LENS = 0, HEAT_ON = W.heat and 1 or 0, DRAW_HEAT = 0, DROP_SIZE = templates.DROP_SIZE, LENS_TW = templates.LENS_TW,
   }
+  installSheets()
+  if #W.sounds > 0 or W.thunder then installSounds() end
+  values.NSMOKE, values.DRAW_SMOKE = 0, 0
+  if W.smoke then
+    local ok, err = pcall(function()
+      bindFires()
+      if not A.heights then bindTerrain() end
+    end)
+    if ok then
+      installSmoke(values)
+    else
+      A.fires = nil
+      log(ERROR, "Map Weather: the smoke stays off: " .. tostring(err))
+    end
+  end
+  if W.trees then
+    local ok, err = pcall(bindWind)
+    if not ok then log(ERROR, "Map Weather: the trees keep the game's wind: " .. tostring(err)) end
+  end
+  if W.terrain and #LIVE > 0 then
+    local ok, err = pcall(bindTerrain)
+    if not ok then log(ERROR, "Map Weather: the sheets ignore the terrain: " .. tostring(err)) end
+    values.ZEROROW = core.allocate(templates.FIELD_W + 16, true)
+    -- the field row blended for the screen row, a zero on each side
+    values.FROW = core.allocate(templates.FIELD_W + 32, true)
+  end
+  if #LIVE > 0 or W.flash then
+    -- one row of coverage: gathered from a sheet's texture, or full for a flash
+    values.ROWBUF = core.allocate(SURF_W + 32, true)
+    values.TEXBUF = core.allocate(SURF_W + 32, true)
+    values.FSTRIP = core.allocate(SURF_W + 32, true)
+  end
+  if #LIVE > 0 then values.NSHEETS, values.SHEET_DATA = #LIVE, SHEETS end
+  if W.flash then
+    values.FULLBUF = core.allocate(SURF_W + 16, true)
+    core.setMemory(values.FULLBUF, 32, SURF_W + 16)
+    values.ENV = core.allocate(4 * templates.FLASH_STEPS, true)
+    for k, v in ipairs(FLASH_SHAPE) do w32(values.ENV + 4 * (k - 1), v) end
+    values.FLXK = blendConstants(W.lightning.color)
+    local c = W.lightning.color
+    w32(D + OFF.FC565, spread565(math.floor(c[1]), math.floor(c[2]), math.floor(c[3])))
+    w32(D + OFF.FC555, spread555(math.floor(c[1]), math.floor(c[2]), math.floor(c[3])))
+  end
+  if W.lens then
+    installLens()
+    values.NDROPS, values.DROPS = W.lens.max, DROPS
+    -- the water's height map (a byte a pixel, half the screen's pitch a row), a clean copy of
+    -- the map area, the 32 x 32 tiles that have water this frame, and the tables that turn a
+    -- height into water (0..256) and into the water's strength (0..32)
+    local rows = SURF_ROWS + 40
+    values.HPITCH = V.pitch // 2
+    values.WMAP = core.allocate(values.HPITCH * rows + 64, true)
+    values.CLEAN = core.allocate(V.pitch * rows + 64, true)
+    values.TCOLS = SURF_W // 32 + 2
+    values.TILES = core.allocate(values.TCOLS * (rows // 32 + 2), true)
+    values.LUTC = core.allocate(4 * 256, true)
+    values.LUTA = core.allocate(256, true)
+    local alpha = {}
+    for h = 0, 255 do
+      local c = math.floor(256 * smooth((h / 255 - 0.3) / 0.7) + 0.5)
+      w32(values.LUTC + 4 * h, c)
+      alpha[h + 1] = math.min(32, math.floor(math.min(1, c / 256 * 5) * 32 * W.lens.alpha + 0.5))
+    end
+    core.writeBytes(values.LUTA, alpha)
+    -- how far the water bends the picture (pixels a 256th of its slope, across and up/down),
+    -- at most MAXOFF pixels, and how strongly it is lit
+    values.LKX, values.LKY, values.MAXOFF, values.LIGHTK = 128, 92, 16, 18
+  end
   for name, o in pairs(OFF) do values["D_" .. name] = D + o end
   -- each script gets only the values it uses (every name takes some of FASM's fixed 64 KB)
   local function assemble(script)
@@ -750,16 +3299,125 @@ local function install()
     end
     return core.allocateAssembly(script, used)
   end
+  values.ROW = assemble(templates.row)
+  values.ROWC = assemble(templates.rowc)
+  if #LIVE > 0 then
+    local rowAdd
+    for slot, sh in ipairs(LIVE) do
+      local at = SHEETS + (slot - 1) * templates.SHEET_SIZE
+      if sh.brighten then
+        if not rowAdd then rowAdd = assemble(templates.rowAdd) end
+        -- its gains: eight words each of its blue, green and red (0..255)
+        local gk = (core.allocate(48 + 16, true) + 15) & ~15
+        for ch, c in ipairs({ sh.color[3], sh.color[2], sh.color[1] }) do
+          for lane = 0, 7 do core.writeSmallInteger(gk + 16 * (ch - 1) + 2 * lane, math.floor(c)) end
+        end
+        w32(at + 80, gk)
+      end
+      w32(at + 76, sh.brighten and rowAdd or values.ROW)
+    end
+  end
   values.BLIT = assemble(templates.blit)
   values.SPAWN = assemble(templates.spawn)
   values.SHOW = assemble(templates.show)
   values.PARTICLES = assemble(templates.particles)
+  if #LIVE > 0 then values.DRAW_SHEETS = assemble(templates.sheets) end
+  if W.flash then values.DRAW_FLASH = assemble(templates.flash) end
+  if W.lens then
+    values.LENS_RESOLVE = assemble(templates.lensResolve)
+    values.DRAW_LENS = assemble(templates.lens)
+  end
+  if W.heat then
+    local H = W.heat
+    local f, v = H.size / 24, H.speed
+    -- layer 1: a quarter map texel a pixel across, half a texel a row (blobs about 32 x 16
+    -- pixels at size 24), rising 40 pixels a second and drifting 8 right; layer 2 1.8 x finer,
+    -- rising 70 and drifting 20 left
+    values.HEAT_AMP, values.HEAT_DYT = H.amount, 70
+    values.HEAT_SX1 = math.floor(8 * 0.25 / f * 65536)
+    values.HEAT_SY1 = math.floor(0.5 / f * 65536)
+    values.HEAT_VY1 = math.floor(40 * 0.5 / f / 1000 * 65536 * v)
+    values.HEAT_VX1 = math.floor(8 * 0.25 / f / 1000 * 65536 * v)
+    values.HEAT_SX2 = math.floor(8 * 0.45 / f * 65536)
+    values.HEAT_SY2 = math.floor(0.9 / f * 65536)
+    values.HEAT_VY2 = math.floor(70 * 0.9 / f / 1000 * 65536 * v)
+    values.HEAT_VX2 = math.floor(20 * 0.45 / f / 1000 * 65536 * v)
+    -- patches: about 320 blocks across and 140 rows down at size 24
+    values.HEAT_EX = math.floor(65536 / (40 * f))
+    values.HEAT_WE = math.floor(65536 * v / 9000)
+    values.HEAT_EY = math.floor(65536 / (140 * f))
+    values.HEAT_WE2 = math.floor(65536 * v / 2500)
+    values.HBUF_ROW = (SURF_W + 16) * 2
+    values.HBUF = core.allocate(3 * values.HBUF_ROW + 16, true)
+    values.HMAP = heatMap()
+    values.HTAB_N = SURF_W // 8 + 8
+    values.HTAB = core.allocate(16 * values.HTAB_N, true)
+    -- the fires' hot air (only with smoke: the fires are found for it)
+    values.FMASK = core.allocate(values.HTAB_N * (SURF_ROWS // 8 + 2) + 16, true)
+    if W.smoke and H.fire > 0 then FIRES = core.allocate(16 * templates.FIRE_MAX, true) end
+    values.FIRES = FIRES or values.FMASK
+    values.HEAT_FIRES = assemble(templates.heatFires)
+    values.HEAT_TAB = assemble(templates.heatTab)
+    values.DRAW_HEAT = assemble(templates.heat)
+  end
+  if values.NSMOKE > 0 then values.DRAW_SMOKE = assemble(templates.smoke) end
   values.VIEW = assemble(templates.view)
+  -- the map editor's weather test panel; without winProcHandler its clicks reach the editor too
+  values.PANEL, values.DRAW_PANEL = 0, 0
+  local okEd, errEd = pcall(function()
+    local at = scan("menuMouse")
+    if core.readByte(at + 0x19) & 0xFF ~= 0xB9 then fail("the mouse is not where expected") end
+    local mouse = u32(at + 0x1A)
+    local panel, why = require("editor").new({ core = core, D = D, OFF = OFF, u32 = u32, w32 = w32,
+      s32 = s32, mouse = mouse, colorMode = V.colorMode, states = W.states })
+    if not panel then fail(why) end
+    values.MOUSE = mouse
+    values.NOPROC = 1
+    local wph = modules.winProcHandler
+    if wph then
+      local ci = wph:cinterface()
+      values.CALLNEXT = ci.CallNextProc
+      local proc = assemble(templates.winproc)
+      -- RegisterProc(proc, priority), stdcall, through a cdecl stub
+      local slot = core.allocate(4, true)
+      w32(slot, ci.RegisterProc)
+      -- (allocateCode takes plain bytes only, no nested itob table)
+      local code = { 0xFF, 0x74, 0x24, 0x08, 0xFF, 0x74, 0x24, 0x08,   -- push [esp+8]; push [esp+8]
+        0xFF, 0x15 }                                                      -- call [slot]
+      for k = 0, 3 do code[#code + 1] = (slot >> (8 * k)) & 0xFF end
+      code[#code + 1] = 0xC3                                              -- ret
+      local stub = core.allocateCode(code)
+      local prio = core.exposeCode(stub, 2, 0)(proc, 20000)
+      if prio == nil or prio == -2147483648 or prio == 0x80000000 then
+        log(WARNING, "Map Weather: the editor panel's clicks reach the editor too (no place in the WindowProc chain)")
+      else
+        values.NOPROC = 0
+      end
+    else
+      log(WARNING, "Map Weather: without winProcHandler the editor panel's clicks reach the editor too")
+    end
+    values.DRAW_PANEL = assemble(templates.panel)
+    values.PANEL = 1
+    A.editor = panel
+  end)
+  if not okEd then log(WARNING, "Map Weather: no weather test panel in the map editor: " .. tostring(errEd)) end
+  local screen = assemble(templates.screen)
   local draw = assemble(templates.frame)
+  -- the main loop's last check (both its paths meet there): the sounds' watch
+  local site = A.paused and pauseSite + 0xA7
+  if site and core.readInteger(site) & 0xFFFF == 0x2D39 then
+    local watch = assemble(templates.watch)
+    local slot = core.allocate(4, true)
+    w32(slot, watch)
+    core.insertCode(site, 6, { 0xFF, 0x15, core.itob(slot) }, nil, "before")
+  elseif #W.sounds > 0 then
+    log(WARNING, "Map Weather: the sounds may play on for a while after leaving the map")
+  end
 
   -- the tick scheduler stores its tick period
   if A.tick then core.insertCode(A.tick + 16, 6, { 0x89, 0x0D, core.itob(D + OFF.TICK) }, nil, "after") end
   render:addLayer(draw)
+  render:addScreenLayer(screen)
   w32(D + OFF.ON, 1)
 end
 
@@ -800,6 +3458,23 @@ function M:setWeather(spec)
     return false
   end
   log(INFO, string.format("Map Weather: on, %d states, up to %d particles", #W.states, W.max))
+  -- with Map Extensions, a save keeps the weather it was saved in
+  local ext = modules["map-extensions"]
+  if ext then
+    local ok, err = pcall(function()
+      ext:registerSection("map-weather", {
+        initialize = function(_) pendingSave = nil end,
+        serialize = function(_, handle)
+          local text = saveWeather()
+          if text then handle:put("weather.txt", text) end
+        end,
+        deserialize = function(_, handle)
+          pendingSave = handle:exists("weather.txt") and handle:get("weather.txt") or nil
+        end,
+      })
+    end)
+    if not ok then log(WARNING, "Map Weather: saves will not keep the weather: " .. tostring(err)) end
+  end
   return true
 end
 
