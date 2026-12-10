@@ -257,8 +257,10 @@ value between the two; a single number works too.
   sounds = {                       -- optional, 0 to 4: WAV files (PCM or ADPCM)
     { name = "rain", file = "ucp/plugins/myPlugin/weather/rain.wav",  -- a path or a list of them
       volume = 0.6,                -- at strength 1 and zoomed in (0..1, 0.6 by default)
-      zoom = { 0.5, 1.5 },         -- quiet at the first zoom, full at the second (0.1..8, 1)
-      far = 0.3 },                 -- the volume share when quiet (0..1, 0.3 by default)
+      zoom = { 0.5, 1.5 },         -- `far` at the first zoom (out), `near` at the second (in) (0.1..8, 1)
+      far = 0.3,                   -- the volume share zoomed out (0..1, 0.3 by default)
+      near = 1 },                  -- the volume share zoomed in (0..1, 1 by default; lower than
+                                   -- `far` for a sound that is louder zoomed out, like wind)
   },
   smoke = {                        -- optional: smoke over fires
     color = { 30, 28, 27 },        -- r, g, b (without a sprite)

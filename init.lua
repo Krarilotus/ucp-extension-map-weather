@@ -270,9 +270,9 @@ local function readSpec(spec)
       out.sheetByName[sh.name] = sh
     end
   end
-  -- sounds: looped WAV files, louder zoomed in
+  -- sounds: looped WAV files, `far` share of their volume zoomed out, `near` zoomed in
   out.sounds, out.soundByName = {}, {}
-  local knownSound = known({ name = true, file = true, volume = true, zoom = true, far = true })
+  local knownSound = known({ name = true, file = true, volume = true, zoom = true, far = true, near = true })
   for i, so in ipairs(tab(spec, "sounds", "sounds", true) or {}) do
     local path = "sounds[" .. i .. "]"
     if i > 4 then
@@ -295,7 +295,8 @@ local function readSpec(spec)
       end
       local o = { name = so.name, files = files, index = #out.sounds + 1,
         volume = num(so, "volume", 0, 1, 0.6, path .. ".volume"),
-        far = num(so, "far", 0, 1, 0.3, path .. ".far") }
+        far = num(so, "far", 0, 1, 0.3, path .. ".far"),
+        near = num(so, "near", 0, 1, 1, path .. ".near") }
       o.zoomLo, o.zoomHi = range(so, "zoom", 0.1, 8, 1, path .. ".zoom")
       out.sounds[#out.sounds + 1] = o
       out.soundByName[o.name] = o
@@ -2406,7 +2407,7 @@ end
 ---------------------------------------------------------------------------------------
 
 -- Each sound is one Miles sample of the game's own digital driver, looping its WAV file. Its
--- volume: the state's strength x `volume` x the zoom (`far` zoomed out to 1 zoomed in, between
+-- volume: the state's strength x `volume` x the zoom (`far` zoomed out to `near` zoomed in, between
 -- the two `zoom` values) x the game's effects volume. While it is heard its loop count is kept
 -- at 2 every step, so when the map is no longer drawn (the main menu) it stops within two loops.
 local SAMPLE_PLAYING = 4
@@ -2475,9 +2476,9 @@ end
 local function soundZoom(so)
   local z = u32(V.zoom) / 65536
   if V.zoomedOut and u32(V.zoomedOut) ~= 0 and z >= 1 then z = z / 2 end
-  if so.zoomHi <= so.zoomLo then return z >= so.zoomHi and 1 or so.far end
+  if so.zoomHi <= so.zoomLo then return z >= so.zoomHi and so.near or so.far end
   local k = smooth((z - so.zoomLo) / (so.zoomHi - so.zoomLo))
-  return so.far + (1 - so.far) * k
+  return so.far + (so.near - so.far) * k
 end
 
 -- Silent while the game is paused; QUIET (the main loop, once the map is not drawn) silences
