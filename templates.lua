@@ -36,7 +36,7 @@ T.OFF = {
   LANY = 0x3CC, LTY0 = 0x3D0, LTY1 = 0x3D4, LTX0 = 0x3D8, LTX1 = 0x3DC, LNR = 0x3E0, LNC = 0x3E4,
   LR0 = 0x3E8, LR1 = 0x3EC, LTY = 0x3F0, LTX = 0x3F4, LY = 0x3F8, LYE = 0x3FC, LX0 = 0x400,
   LXE = 0x404, LGX = 0x408, LGY = 0x40C, LSH = 0x410, TORI = 0x414,
-  SLR = 0x418, FV = 0x41C, FN = 0x420, TS = 0x428, TLAST = 0x430, TFR = 0x438, TACC = 0x440,
+  SLR = 0x418, FV = 0x41C, FN = 0x420,
   EDON = 0x480, EDPLAY = 0x484, EDX = 0x488, EDY = 0x48C, EDW = 0x490, EDH = 0x494, EDPIC = 0x498,
   EDHIT = 0x49C, EDHELD = 0x4A0, EDSEEN = 0x4A4, MX = 0x4A8, MY = 0x4AC,
 }
@@ -1301,32 +1301,11 @@ sc_zoom:
 sc_corner:
   mov [D_VWX], eax
   mov [D_VWY], edx
-  ; timing: frames and the clock now (lua logs the parts' cost now and then)
-  inc dword [D_TFR]
-  rdtsc
-  mov [D_TLAST], eax
-  mov [D_TLAST+4], edx
 if HEAT_ON > 0
-  rdtsc
-  mov [D_TS], eax
-  mov [D_TS+4], edx
   call DRAW_HEAT
-  rdtsc
-  sub eax, [D_TS]
-  sbb edx, [D_TS+4]
-  add [D_TACC+0], eax
-  adc [D_TACC+4], edx
 end if
 if NSMOKE > 0
-  rdtsc
-  mov [D_TS], eax
-  mov [D_TS+4], edx
   call DRAW_SMOKE
-  rdtsc
-  sub eax, [D_TS]
-  sbb edx, [D_TS+4]
-  add [D_TACC+8], eax
-  adc [D_TACC+12], edx
 end if
   ; the map editor: smoke and the fires' shimmer always (they are no weather), the weather only
   ; while its test panel plays one
@@ -1340,47 +1319,15 @@ sc_weather:
   mov [D_W], eax
   mov eax, [D_PH]
   mov [D_H], eax
-  rdtsc
-  mov [D_TS], eax
-  mov [D_TS+4], edx
   call VIEW
-  rdtsc
-  sub eax, [D_TS]
-  sbb edx, [D_TS+4]
-  add [D_TACC+16], eax
-  adc [D_TACC+20], edx
 if NSHEETS > 0
-  rdtsc
-  mov [D_TS], eax
-  mov [D_TS+4], edx
   call DRAW_SHEETS
-  rdtsc
-  sub eax, [D_TS]
-  sbb edx, [D_TS+4]
-  add [D_TACC+24], eax
-  adc [D_TACC+28], edx
 end if
 if LIGHTNING > 0
-  rdtsc
-  mov [D_TS], eax
-  mov [D_TS+4], edx
   call DRAW_FLASH
-  rdtsc
-  sub eax, [D_TS]
-  sbb edx, [D_TS+4]
-  add [D_TACC+32], eax
-  adc [D_TACC+36], edx
 end if
 if NDROPS > 0
-  rdtsc
-  mov [D_TS], eax
-  mov [D_TS+4], edx
   call DRAW_LENS
-  rdtsc
-  sub eax, [D_TS]
-  sbb edx, [D_TS+4]
-  add [D_TACC+40], eax
-  adc [D_TACC+44], edx
 end if
 sc_panel:
 if PANEL > 0

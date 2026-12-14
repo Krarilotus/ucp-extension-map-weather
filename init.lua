@@ -4,13 +4,15 @@
 -- plugin supplies with setWeather (format: README.md). Without a plugin weather the module
 -- patches nothing.
 --
---   * Everything is a Map Render screen layer: drawn on the screen after the map, below the
---     overlays drawn after it, the screen texts and chat, the menus and the HUD. They never take
---     input. When a zoom module enlarges the picture, they are enlarged with the world (fewer,
---     bigger particles); when it shrinks the picture, they keep their screen size.
+--   * Everything is a Map Render screen layer: drawn on the screen after a zoom module resampled
+--     the map picture, below the screen texts and chat, the menus and the HUD. Only the map
+--     editor's test panel takes input. When a zoom module enlarges the picture, they are
+--     enlarged with the world (fewer, bigger particles); when it shrinks the picture, they keep
+--     their screen size.
 --   * The particles move at (game speed / 50) ^ 0.43 times real time, 0.3 to 3: normal at 50,
 --     half at 10, double at 250. While the game is paused the whole weather waits. The
---     weather state steps in lua every 100 ms and its dwell, fade and linger times are real time.
+--     weather state steps in lua every 100 ms and its dwell, fade and linger times run on weather
+--     time (real time x the square root of the game speed / 50, 0.4 to 2.5).
 --     A gap of more than 5 s between steps (the game window was away) does not count, so the
 --     weather and the particles go on as they were. A new game or a loaded save starts it again.
 --   * The particles stay with the map when the view scrolls. Density and wind vary slightly with
@@ -911,6 +913,19 @@ local function step()
 
   -- the map editor: its test panel picks no weather, the match weather or one state held
   local inEditor = u32(A.gamemode) == 1
+  -- the test panel is made on the first step in the map editor
+  if inEditor and A.panelMouse then
+    local ok, panel, why = pcall(function()
+      return require("editor").new({ core = core, D = D, OFF = OFF, u32 = u32, w32 = w32,
+        s32 = s32, mouse = A.panelMouse, colorMode = V.colorMode, states = W.states })
+    end)
+    A.panelMouse = nil
+    if ok and panel then
+      A.editor = panel
+    else
+      log(WARNING, "Map Weather: no weather test panel in the map editor: " .. tostring(ok and why or panel))
+    end
+  end
   if A.editor then
     if inEditor then
       local mode = A.edMode or "off"
@@ -969,34 +984,6 @@ local function step()
     end
   end
 
-  -- now and then a log line with what the screen layer's parts cost (when zoomed out or dear)
-  local tm = A.timing
-  local nowMs = u32(D + OFF.NOW)
-  local tsc = u32(D + OFF.TLAST) + u32(D + OFF.TLAST + 4) * 4294967296
-  if not tm or nowMs < tm.ms then
-    A.timing = { ms = nowMs, tsc = tsc }
-    w32(D + OFF.TFR, 0)
-    for k = 0, 11 do w32(D + OFF.TACC + 4 * k, 0) end
-  elseif nowMs - tm.ms >= 20000 then
-    local frames = u32(D + OFF.TFR)
-    local perMs = (tsc - tm.tsc) / (nowMs - tm.ms)
-    if frames > 0 and perMs > 0 then
-      local ms, total = {}, 0
-      for k = 0, 5 do
-        local c = u32(D + OFF.TACC + 8 * k) + u32(D + OFF.TACC + 8 * k + 4) * 4294967296
-        ms[k + 1] = c / perMs / frames
-        total = total + ms[k + 1]
-      end
-      local ze = u32(D + OFF.ZE) / 65536
-      if ze < 0.95 or total > 3 then
-        log(INFO, string.format("Map Weather timing at zoom %d (x100), %d frames a second, ms a frame: "
-          .. "heat %.1f, smoke %.1f, particles %.1f, sheets %.1f, flash %.1f, lens %.1f",
-          math.floor(ze * 100 + 0.5), math.floor(frames * 1000 / (nowMs - tm.ms) + 0.5),
-          ms[1], ms[2], ms[3], ms[4], ms[5], ms[6]))
-      end
-    end
-    A.timing = nil
-  end
   w32(D + OFF.SPD, fix(f))
   -- game time (smoke): the game's rate / 50 ticks a second
   w32(D + OFF.GSPD, paused and 0 or fix(gameRate()))
@@ -1867,7 +1854,6 @@ local ENTITY_SIZE, ENTITY_FIRE, ENTITY_ACTIVE = 0xE8, 9, 2
 local smokeFires = {}   -- { x, y (world px), n (burning tiles), carry (puffs owed) }
 local smokeScan = nil   -- when the fires were last gathered
 local smokeSlot = 0
-local smokeChecked = false
 
 local function bindFires()
   -- burning buildings smoke twice as much: the tiles' building layer, read from the tunneller
@@ -1886,15 +1872,9 @@ local function bindFires()
   end
   local counter = u32(scan("fires") + 11)
   A.fires = counter - 0x10
-  -- the entity array's length (Extreme has twice the vanilla 3000)
-  A.entityMax = 3000
-  local okMax, at = pcall(scan, "entityMax")
-  if okMax then
-    local v = u32(at + 12)
-    if v >= 3000 and v <= 20000 then A.entityMax = v end
-  else
-    log(WARNING, "Map Weather: the entity array's length was not found, fires past 3000 entities make no smoke")
-  end
+  -- the entity array's length (3000, 6000 in Extreme)
+  A.entityMax = u32(scan("entityMax") + 12)
+  if A.entityMax < 3000 or A.entityMax > 20000 then fail("the entity array's length is not where expected") end
   local count = u32(A.fires + 4)
   if count > A.entityMax then
     A.fires = nil
@@ -1914,27 +1894,16 @@ end
 local function gatherFires()
   squarePlaces()
   local cells, list = {}, {}
-  local count = math.min(A.entityMax or 3000, u32(A.fires + 4))
+  local count = math.min(A.entityMax, u32(A.fires + 4))
   -- in the map editor a fire entity may sit in another state than in a match (a save opened
-  -- there): any but an empty one counts; what it finds is logged once
+  -- there): any but an empty one counts
   local editor = u32(A.gamemode) == 1
-  local seenStates = editor and not A.fireLogged and {} or nil
   for i = 1, count - 1 do
     local e = A.fires + 0x14 + i * ENTITY_SIZE
     local st = core.readInteger(e + 0x28)
     local kind, state = (st >> 16) & 0xFFFF, st & 0xFFFF
-    if seenStates and kind == ENTITY_FIRE then seenStates[state] = (seenStates[state] or 0) + 1 end
     if kind == ENTITY_FIRE and (state == ENTITY_ACTIVE or (editor and state ~= 0)) then
       local t = u32(e + 0x4C)
-      if t < TILES and not smokeChecked then
-        -- once: does the entity's own tile x / y agree with its tile number?
-        smokeChecked = true
-        local ex, ey = core.readSmallInteger(e + 0x44), core.readSmallInteger(e + 0x46)
-        if ex ~= tileX[t] or ey ~= tileY[t] then
-          log(WARNING, string.format("Map Weather: a fire at tile %d says x %d y %d, its place is x %d y %d",
-            t, ex, ey, tileX[t], tileY[t]))
-        end
-      end
       if t < TILES then
         local key = (tileY[t] // 3) * 200 + tileX[t] // 3
         local cell = cells[key]
@@ -1946,13 +1915,6 @@ local function gatherFires()
         cell.tiles[#cell.tiles + 1] = t
       end
     end
-  end
-  if seenStates then
-    A.fireLogged = true
-    local parts = {}
-    for state, n in pairs(seenStates) do parts[#parts + 1] = string.format("state %d: %d", state, n) end
-    log(INFO, string.format("Map Weather: map editor, %d entities, fire entities by state: %s, burning tiles found %d",
-      count, #parts > 0 and table.concat(parts, ", ") or "none", #list))
   end
   -- neighbouring cells make one fire
   local seen, fires = {}, {}
@@ -2470,7 +2432,7 @@ local function loadSound(so, file)
   for at2 = 1, #data, chunk do
     core.writeBytes(image + at2 - 1, { data:byte(at2, math.min(#data, at2 + chunk - 1)) })
   end
-  return { image = image, size = #data, seconds = seconds or 5, file = file:match("[^/\\]+$") or file }
+  return { image = image, size = #data, seconds = seconds or 5 }
 end
 
 local function soundZoom(so)
@@ -2577,7 +2539,6 @@ stepSounds = function(c)
               miles(snd.start, h.handle, 0, 0, 0, 0)
               h.volume = v
               d.started, d.ends = now, now + clip.seconds
-              log(INFO, string.format("Map Weather: sound %s plays %s (%.1f s)", so.name, clip.file, clip.seconds))
             end
           end
         end
@@ -3369,9 +3330,6 @@ local function install()
     local at = scan("menuMouse")
     if core.readByte(at + 0x19) & 0xFF ~= 0xB9 then fail("the mouse is not where expected") end
     local mouse = u32(at + 0x1A)
-    local panel, why = require("editor").new({ core = core, D = D, OFF = OFF, u32 = u32, w32 = w32,
-      s32 = s32, mouse = mouse, colorMode = V.colorMode, states = W.states })
-    if not panel then fail(why) end
     values.MOUSE = mouse
     values.NOPROC = 1
     local wph = modules.winProcHandler
@@ -3399,19 +3357,19 @@ local function install()
     end
     values.DRAW_PANEL = assemble(templates.panel)
     values.PANEL = 1
-    A.editor = panel
+    A.panelMouse = mouse
   end)
   if not okEd then log(WARNING, "Map Weather: no weather test panel in the map editor: " .. tostring(errEd)) end
   local screen = assemble(templates.screen)
   local draw = assemble(templates.frame)
   -- the main loop's last check (both its paths meet there): the sounds' watch
-  local site = A.paused and pauseSite + 0xA7
+  local site = A.sound and A.paused and pauseSite + 0xA7
   if site and core.readInteger(site) & 0xFFFF == 0x2D39 then
     local watch = assemble(templates.watch)
     local slot = core.allocate(4, true)
     w32(slot, watch)
     core.insertCode(site, 6, { 0xFF, 0x15, core.itob(slot) }, nil, "before")
-  elseif #W.sounds > 0 then
+  elseif A.sound then
     log(WARNING, "Map Weather: the sounds may play on for a while after leaving the map")
   end
 

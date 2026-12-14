@@ -8,8 +8,9 @@ Without a plugin weather it patches nothing.
 ## How it looks in the game
 
 - Everything is drawn in a Map Render (`map-render`) screen layer: on the map area of the screen
-  after a zoom module resampled the picture, below the grid overlays, screen texts and chat,
-  menus and HUD, so it costs one screen at every zoom. Nothing takes input.
+  after a zoom module resampled the picture (so over what other modules draw on the map picture,
+  such as grid overlays), below the screen texts and chat, menus and HUD, so it costs one screen
+  at every zoom. Only the map editor's test panel takes input.
 - The particles follow Map Render's `zoom`: zoomed in, the world is bigger and so are the
   particles, and fewer of them fall; at 100 % and zoomed out they keep their screen size and
   number.
@@ -48,8 +49,6 @@ Without a plugin weather it patches nothing.
   most 2 s). One is on at a time; clicking the one that is on turns the weather off. With
   winProcHandler (it comes with graphicsApiReplacer) a click on the panel does not reach the
   editor under it. Maps saved in the editor keep no weather.
-- Every 20 s, while zoomed out or when the weather costs more than 3 ms a frame, ucp3.log gets a
-  line with what each of its parts costs a frame (heat, smoke, particles, sheets, flash, lens).
 - A sheet without `terrain` reads its texture once for all screen rows on the same texture row,
   and every other pixel where a texel is two or more pixels wide; a terrain sheet builds its field strip
   once every two rows (once every four pixels across) and multiplies it in sixteen pixels at a time.
@@ -104,7 +103,7 @@ Without a plugin weather it patches nothing.
   fire and its puffs, as tall as they rise in their life) as thickly as a one-tile fire's,
   `rate` x 1.35 puffs a second at its size; a bigger fire's up to 30 % thicker, and a huge
   fire's at least 0.3 x the square root of its tiles times a one-tile fire's, so a single
-  burning building no longer takes nearly all the puffs. Only fires on or near the screen share the puffs
+  burning building does not take nearly all the puffs. Only fires on or near the screen share the puffs
   (`max`); one that scrolls into view gets its column at once. A fire wider than about 10
   tiles smokes from each 8 x 8 tile patch on its own, with the whole fire's big, tall puffs. The smoke stays see-through: from how
   deep a fire's puffs overlap, each puff is made as opaque as makes the column 1.3 x `alpha` thick (15 %
@@ -164,7 +163,6 @@ Without a plugin weather it patches nothing.
   on from there; fires get their smoke columns as they would be by then. A state the preset no
   longer has starts the weather anew. A new game shows its start state at once, without a fade.
   Without Map Extensions every load starts the weather anew.
-- The map editor gets no weather.
 
 ## API
 
@@ -343,8 +341,9 @@ without it. A Map Render without the view's position turns the weather off with 
 `layers`, `lift` and `orientation` are scanned only for a sheet with `terrain`; if one is missing,
 the sheets ignore the terrain with one ERROR. `wind` is scanned only for a state with `trees`; if
 it is missing, trees keep the game's wind with one ERROR. The `sound` sites are scanned only for
-`sounds`; if one is missing, the sounds stay off with one ERROR. `fires` (and the terrain sites)
-are scanned only for `smoke`; if one is missing, the smoke stays off with one ERROR.
+`sounds`; if one is missing, the sounds stay off with one ERROR. `fires`, `entityMax` (and the
+terrain sites) are scanned only for `smoke`; if one is missing, the smoke stays off with one
+ERROR. Without `menuMouse` the map editor has no test panel (WARNING).
 
 | Name | Where | Use |
 |---|---|---|
@@ -356,9 +355,11 @@ are scanned only for `smoke`; if one is missing, the smoke stays off with one ER
 | `speed` | a read of the single-player game speed (0x43416C, 0x4343AC) | Read, with Time Provider: the single-player game speed (+9). |
 | `layers` | the terrain layer reads in a tile loop (0x4B5AD6, 0x4B5C46) | Read, for a sheet with `terrain`: the tiles' logic flags (+3); with `dunes` also the second logic layer 0x4EE80 after them (a byte per tile, 0x40 = dunes; OpenSHC's TileMapState LogicLayer +0x165160, Logic2Layer +0x1B3FE0, the same in both exes). |
 | `lift` | `renderMap`'s raise of a tile by its height (0x4E9AC8, 0x4E9E58) | Read, for `terrain`: the tiles' heights (+10) and the lift per height (+17). |
-| `orientation` | head of the view orientation's tile walk (0x4E5E20, 0x4E61B0) | Read, for `terrain`: the view's orientation (+1). |
+| `menuMouse` | `handleMenuElementsCallbacks` (0x4F4330, 0x4F46C0) | Read, for the editor's test panel: the mouse (+0x1A, behind `B9` at +0x19; +0x10, +0x14 its x, y, +0x34 a left click). |
+| `orientation` | head of the view orientation's tile walk (0x4E5E20, 0x4E61B0) | Read: the view's orientation (+1), for `terrain` and to move sheets and smoke with a turn of the map. |
 | `wind` | `updateWind` (0x4F3730, 0x4F3AC0) | Read, for a state with `trees`: the 40 wind strengths (+0x43), written while `trees` is above 0. |
 | `fires` | `recountActiveFires` (0x401620 in both) | Read, for `smoke`: the fire counter (+11); 0x10 before it the entities' highest + 1 (+4) and from +0x14 the entities (0xE8 bytes: +0x28 state, 2 = active, +0x2A type, 9 = fire, +0x4C tile). |
+| `entityMax` | the entity slot search (0x4082A0, 0x4082B0) | Read, for `smoke`: the entity array's length (+12: 3000, 6000 in Extreme). |
 | `buildings` | `UpdateTunneler` (0x54E6C0, 0x54EAE0) | Read, for `smoke`: the building on each tile (+0x8E7, a word per tile, behind `0F B7 0C 45` at +0x8E3); when Improved Tunnelers has patched that spot, 0x9D850 after the logic layer of `layers` (OpenSHC's TileMapState: BuildingLayer +0x2029B0, LogicLayer +0x165160, the same in both exes); without either burning buildings smoke like other fires (WARNING). |
 | `soundManager` | a call of the game's ambient sound (0x44A0F0, 0x44A320) | Read, for `sounds`: the sound manager (+3; +4 its Miles digital driver, +8 sound on). |
 | `soundVolume` | the sound manager's sample volume (0x479CF0, 0x479EC0) | Read: the effects volume field (+0x30, 0..100), `AIL_set_sample_volume` (+0x5A) and `AIL_set_sample_loop_count` (+0x8B). |

@@ -40,7 +40,8 @@ local function huffman(lengths, n)
   return { count = count, symbol = symbol }
 end
 
-local function inflate(src)
+-- expected: the image data's length; more output is an error
+local function inflate(src, expected)
   local pos = 1          -- next input byte
   local bitbuf, bitcnt = 0, 0
   local out, n = {}, 0   -- output bytes, 1-based
@@ -81,6 +82,7 @@ local function inflate(src)
     while true do
       local s = decode(lit)
       if s < 256 then
+        if n >= expected then error("too much PNG image data", 0) end
         n = n + 1
         out[n] = s
       elseif s == 256 then
@@ -93,6 +95,7 @@ local function inflate(src)
         if d >= 30 then error("bad PNG image data (distance)", 0) end
         local back = DIST_BASE[d + 1] + bits(DIST_EXTRA[d + 1])
         if back > n then error("bad PNG image data (distance too far)", 0) end
+        if n + len > expected then error("too much PNG image data", 0) end
         local from = n - back
         for i = 1, len do
           out[n + i] = out[from + i]
@@ -123,6 +126,7 @@ local function inflate(src)
       end
       pos = pos + 4
       if pos + len - 1 > #src then error("PNG image data ends early", 0) end
+      if n + len > expected then error("too much PNG image data", 0) end
       for i = 0, len - 1 do
         out[n + 1 + i] = byte(src, pos + i)
       end
@@ -245,7 +249,14 @@ function M.decodeBytes(data)
   assert(width > 0 and height > 0 and width * height <= 4194304,
     "PNG dimensions exceed the decoding limit")
 
-  local raw = inflate(table.concat(idat))
+  local passes = interlace == 1 and ADAM7 or { { 0, 0, 1, 1 } }
+  local expected = 0
+  for _, p in ipairs(passes) do
+    local pw = (width - p[1] + p[3] - 1) // p[3]
+    local ph = (height - p[2] + p[4] - 1) // p[4]
+    if pw > 0 and ph > 0 then expected = expected + ((pw * channels * depth + 7) // 8 + 1) * ph end
+  end
+  local raw = inflate(table.concat(idat), expected)
   local bpp = math.max(1, (channels * depth) // 8) -- filter step in bytes
 
   -- samples[y][x * channels + c], all 0-based
@@ -311,11 +322,7 @@ function M.decodeBytes(data)
     end
   end
 
-  if interlace == 1 then
-    for _, p in ipairs(ADAM7) do pass(p[1], p[2], p[3], p[4]) end
-  else
-    pass(0, 0, 1, 1)
-  end
+  for _, p in ipairs(passes) do pass(p[1], p[2], p[3], p[4]) end
 
   return {
     width = width, height = height, channels = channels, depth = depth,
