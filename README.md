@@ -7,19 +7,30 @@ Without a plugin weather it patches nothing.
 
 ## How it looks in the game
 
-- Everything is drawn in a Map Render (`map-render`) screen layer: on the map area of the screen
-  after a zoom module resampled the picture (so over what other modules draw on the map picture,
-  such as grid overlays), below the screen texts and chat, menus and HUD, so it costs one screen
-  at every zoom. Only the map editor's test panel takes input.
-- The particles follow Map Render's `zoom`: zoomed in, the world is bigger and so are the
-  particles, and fewer of them fall; at 100 % and zoomed out they keep their screen size and
-  number.
-- Everything is blended with 256 strengths and an ordered 4 x 4 dither, so faint edges fade out
-  smoothly in the game's 16-bit colours instead of being cut off.
-- While the game is paused, or its pause menu (or a dialog opened from it: options, load, save,
-  quit, a yes / no question) is open, nothing moves or changes: the particles, sheets, smoke,
-  lens drops, heat shimmer, the weather's states and lightning all wait, and the sounds are
-  silent.
+- Where the particles are drawn is the weather's `draw`:
+  - `"map"` (the default): a Map Render (`map-render`) layer on the map picture, after the map
+    and before the overlays drawn after it (grids, markers), the screen texts and chat, menus
+    and HUD, only on the map picture. Each particle is drawn at its width x the state's size x
+    Map Render's `scale`; a zoom module's enlargement enlarges them with the world, and where it
+    shrinks the picture they keep their screen size (a particle narrower than one picture pixel
+    is drawn so it shows as at 100 %).
+  - `"screen"`: a Map Render screen layer, on the map area of the screen after a zoom module
+    resampled the picture (so over what other modules draw on the map picture), at their screen
+    size, so they cost one screen at every zoom. A zoom change moves them away from or toward
+    its point, like flying through them.
+- Either way the particles follow Map Render's `zoom`: zoomed in, the world is bigger and so are
+  the particles, and fewer of them fall; at 100 % and zoomed out they keep their size and number.
+- Sheets, lightning, lens drops, smoke and heat shimmer are always drawn in the screen layer.
+  Only the map editor's test panel takes input.
+- The particles are blended in 32 strengths (`blend = "plain"`, the default) or in 256 strengths
+  with an ordered 4 x 4 dither (`"dither"`), so faint edges fade out smoothly in the game's 16-bit
+  colours instead of being cut off. Sheets, lightning and smoke always use the dithered blend.
+- `pause = "run"` (the default): while the game is paused the particles, sheets and lens drops
+  keep moving at the last game speed and the weather's states go on; the smoke waits with the
+  game. `"wait"`: while the game is paused, or its pause
+  menu (or a dialog opened from it: options, load, save, quit, a yes / no question) is open,
+  nothing moves or changes: the particles, sheets, smoke, lens drops, heat shimmer, the
+  weather's states and lightning all wait. The sounds are silent either way.
 - Everything lies on the map: the screen's top-left corner on the map is the view's position +
   150 / + 16 (+ 300 / + 32 in the zoomed-out view), so fog, clouds and smoke stay put when
   Smooth Zoom switches between the two views.
@@ -28,15 +39,15 @@ Without a plugin weather it patches nothing.
   / its tick period in ms), also while a multiplayer game slows down to let others catch up. With
   Time Provider, which runs the ticks itself, it is the game speed setting: the single-player
   one, or in multiplayer the synchronized one. Falling, wind, sway, gusts and eddies all follow
-  it. The weather states' dwell, fade, cooldown and linger times and the lightning run on
-  weather time: real time times the square root of the game speed / 50, kept within 0.4 to 2.5
-  (about 1.4 x at speed 100, 2 x at 200), so at a high game speed a spell of weather is shorter
-  but never only seconds long. The particles' fades, the lens drops and the thunder's delay stay
-  in real time, also at low frame rates.
+  it. The weather states' dwell, fade, cooldown and linger times and the lightning run on real
+  time (`timing = "real"`, the default) or on weather time (`"game"`): real time times the square
+  root of the game speed / 50, kept within 0.4 to 2.5 (about 1.4 x at speed 100, 2 x at 200), so
+  at a high game speed a spell of weather is shorter but never only seconds long. The particles'
+  fades, the lens drops and the thunder's delay stay in real time, also at low frame rates.
 - They stay with the map: when the view scrolls, they keep their place on the ground, and the
   strip the view uncovers gets the particles of the strip it leaves, on both axes. A jump of the
-  view (a minimap click, or half the screen or more in one frame) and a change of zoom keep them
-  on the screen.
+  view (a minimap click, or half the screen or more in one frame) keeps them on the screen, and
+  so does a change of zoom with `draw = "map"`.
 - Each particle sways at its own speed (0.75 to 1.25 times its layer's) and width (0.5 to 1.5
   times).
 - Heat shimmer over fires (`heat.fire`): a fire of up to 8 tiles shimmers above its middle, a
@@ -161,8 +172,10 @@ Without a plugin weather it patches nothing.
   `weather.txt`): the states by name, the values shown and where their fade went, what was left
   of each timer, the wind and the sheets' places. Loading it shows that weather at once and goes
   on from there; fires get their smoke columns as they would be by then. A state the preset no
-  longer has starts the weather anew. A new game shows its start state at once, without a fade.
-  Without Map Extensions every load starts the weather anew.
+  longer has starts the weather anew. Without Map Extensions every load starts the weather anew.
+- A new game (or a load that starts the weather anew) fades the start state in from nothing
+  (`newGame = "fade"`, the default), or shows it at once and draws the weather's random numbers
+  anew from the clock (`"fresh"`).
 
 ## API
 
@@ -282,21 +295,37 @@ value between the two; a single number works too.
     speed = { 40, 140 },           -- how fast it runs, pixels a second (5..400, 60)
     life = { 1.5, 5 },             -- seconds before it runs or dries (0.2..60, 4)
     alpha = 1 },                   -- opacity (0..1, 1)
-  start = "light",                 -- state at the start of a map (fades in from nothing)
+  start = "light",                 -- state at the start of a map
   motionStart = 0.5,               -- storm motion grows from this density to density 1 (0..0.99)
   variation = 0.15,                -- optional: density and wind change by up to this share
                                    -- across the map (0..0.5, 0 by default)
-  pressure = {                     -- enemy lords attacking the local player (all optional)
+  pressure = {                     -- what happens on the map tilts the weather (all optional)
     attacks = { 2, 4 },            -- the bias for 1, 2, ... attacking lords (1..100); the last
                                    -- one holds for more; 1 is the plain drift
-    linger = { 20, 40 } },         -- how long a bias stays after its attacks end
+    linger = { 20, 40 },           -- how long a bias or a signal stays after it ends
+    states = {                     -- each named state's factor per signal at level 1, 2, ...
+      storm = { attacks = { 2, 3, 6 }, battle = { 1.5, 4 } },  -- (0..100; the last one holds
+      none = { fires = 0.5 } } },  -- for higher levels; above 1 raises, below 1 lowers)
   windChange = { 20, 40 },         -- how often the wind picks a new direction and strength
-                                   -- (it blows any way, across and up or down the screen, and
-                                   -- turns by up to about 70 degrees, now and then 150, so it
-                                   -- swings round through the diagonals)
   windEase = 3,                    -- how long the wind takes to change
+  windTurn = "flip",               -- "flip": the wind blows across the screen and a change keeps
+                                   -- its side or (1 in 4) turns to the other; "round": it blows any
+                                   -- way, across and up or down the screen, and turns by up to
+                                   -- about 70 degrees, now and then 150, so it swings round
+                                   -- through the diagonals
+  draw = "map",                    -- "map" or "screen": where the particles are drawn (above)
+  blend = "plain",                 -- "plain" or "dither": the particles' blend (above)
+  timing = "real",                 -- "real" or "game": the states' clock (above)
+  pause = "run",                   -- "run" or "wait": the weather in a paused game (above)
+  newGame = "fade",                -- "fade" or "fresh": how a new game starts the weather (above)
 }
 ```
+
+- The last six fields choose between two ways of the same system; each defaults to the first
+  value, so a weather that sets none of them is drawn and timed as Map Weather 1.0.0 drew it.
+  `draw = "screen"`, `blend = "dither"`, `timing = "game"`, `pause = "wait"`, `windTurn =
+  "round"` and `newGame = "fresh"` give the weather of Map Weather 1.0.1 to 1.0.3. Every other
+  field works with either choice.
 
 - The weather always drifts through its states by `next` and `dwell`. Pressure only tilts the
   drift with a bias b: each next state's weight is multiplied by b ^ (how many states later in
@@ -307,6 +336,13 @@ value between the two; a single number works too.
 - An attacking lord is an AI lord attacking the local player from the moment its army sets out
   (AI attack phase 3) until it turns back (phase 7 and later), while the game's AI scheduler
   still runs it. More attackers raise the bias at once; fewer lower it after `linger`.
+- `pressure.states` gives single states factors by signal. The signals and their levels:
+  `attacks` the attacking lords (as above), `battle` the game's battle music (1 while it plays,
+  2 when the game rated the enemy army as large), `fires` the game's count of burning fires. At
+  level n a state's factor is its n-th value (the last for higher levels; 1 at level 0); a
+  state's weight among the next states and its dwell are multiplied by the product of its
+  factors, on top of the bias. A level rises at once and falls after `linger`. A weather without
+  `pressure.states` reads no signal.
 - `variation` follows the view's place on the map: a smooth field with about 2048 world pixels
   between its random values, the same in every game. It scales the density (never above the
   state's full count) and shifts the wind's direction.
@@ -319,8 +355,8 @@ value between the two; a single number works too.
   the plugin's sheet textures, read when the weather is set; a sheet whose file is missing or
   not in the format above stays off with one ERROR, and the rest of the weather runs.
 - A sheet at strength 0 (or faded out by its zoom) costs nothing but its move. Otherwise it and a
-  flash are blended over every pixel of the map area with the particles' SSE2 blend.
-- Each particle's shape is blended onto the screen eight pixels at a time with SSE2 (a CPU
+  flash are blended over every pixel of the map area with the dithered SSE2 blend.
+- Each particle's shape is blended eight pixels at a time with SSE2 (a CPU
   feature every Windows since 8 requires); only the slots of live particles are visited.
 - Storm motion does not repeat: gusts ease between lulls and random strengths every 2 to 6 s,
   and the eddy field's three waves change speed, and the turbulence its strength, every 4 to
@@ -335,19 +371,23 @@ Weather finds more sites with `core.AOBScan`; each matches once in both 1.41 exe
 (Crusader `Stronghold Crusader.exe`, Extreme `Stronghold_Crusader_Extreme.exe`). If `music` is
 missing, the weather stays off with one ERROR. The game speed takes `pause` and `tick`, or with
 Time Provider `pause`, `speedRange` and `speed`; if one is missing, the particles move in real
-time with one ERROR. `attacks` is scanned only for a weather with `pressure.attacks`; if it is
-missing or its fields do not agree, attack pressure stays off with one ERROR and the weather runs
-without it. A Map Render without the view's position turns the weather off with one ERROR.
+time with one ERROR. `attacks` is scanned only for a weather with `pressure.attacks` or the
+`attacks` signal; if it is missing or its fields do not agree, attack pressure stays off with one
+ERROR and the weather runs without it. `battle` is scanned only for the `battle` signal and
+`fires` for the `fires` signal (or smoke); a signal whose site is missing stays at level 0 with
+one ERROR. A Map Render without the view's position turns the weather off with one ERROR.
 `layers`, `lift` and `orientation` are scanned only for a sheet with `terrain`; if one is missing,
-the sheets ignore the terrain with one ERROR. `wind` is scanned only for a state with `trees`; if
-it is missing, trees keep the game's wind with one ERROR. The `sound` sites are scanned only for
-`sounds`; if one is missing, the sounds stay off with one ERROR. `fires`, `entityMax` (and the
-terrain sites) are scanned only for `smoke`; if one is missing, the smoke stays off with one
-ERROR. Without `menuMouse` the map editor has no test panel (WARNING).
+the sheets ignore the terrain with one ERROR. `orientation` is also scanned for any sheet. `wind`
+is scanned only for a state with `trees`; if it is missing, trees keep the game's wind with one
+ERROR. The `sound` sites are scanned only for `sounds`; if one is missing, the sounds stay off
+with one ERROR. `fires`, `entityMax` (and the terrain sites) are scanned only for `smoke`; if one
+is missing, the smoke stays off with one ERROR. Without `menuMouse` the map editor has no test
+panel (WARNING).
 
 | Name | Where | Use |
 |---|---|---|
-| `music` | head of `handleBattleEndMusicTransition` (Crusader 0x47AF50, Extreme 0x47B120) | Read: the game mode. |
+| `music` | head of `handleBattleEndMusicTransition` (Crusader 0x47AF50, Extreme 0x47B120) | Read: the game mode (+1); for the `battle` signal the music state (+33: +0x00 5 while battle music plays, +0x10 1 for a large army, +0x18 1 once it ends). |
+| `battle` | head of the function that starts the battle music (0x47AB10, 0x47ACE0) | Checked, for the `battle` signal: it writes the same music state fields (+2, +42, +52, +58). |
 | `tick` | `determineGameTicksToPerform`, after its tick period is set (0x487B53, 0x487C63) | Patched: the 6-byte `mov [..], edi` at +16 becomes a jump to code that stores `ecx`, the tick period in ms after the single-player speed or the multiplayer speed and its catch-up, and then runs the `mov`. |
 | `modal` | a modal dialog check (0x424DAE, 0x424DBE) | Read: the open dialog's id (+2; -1 none, 5 the pause menu, 6-13 and 29 the dialogs opened from it); without it the weather goes on in the pause menu (WARNING). |
 | `pause` | the game loop's pause check (0x57C6E1, 0x57CB0D) | Read: the pause flag (+2). Patched, for the sounds: +0xA7 (0x57C788, 0x57CBB4), the loop's last check where both its paths meet (`cmp [..], ebp`, 6 bytes), calls the sounds' watch first. |
@@ -358,7 +398,7 @@ ERROR. Without `menuMouse` the map editor has no test panel (WARNING).
 | `menuMouse` | `handleMenuElementsCallbacks` (0x4F4330, 0x4F46C0) | Read, for the editor's test panel: the mouse (+0x1A, behind `B9` at +0x19; +0x10, +0x14 its x, y, +0x34 a left click). |
 | `orientation` | head of the view orientation's tile walk (0x4E5E20, 0x4E61B0) | Read: the view's orientation (+1), for `terrain` and to move sheets and smoke with a turn of the map. |
 | `wind` | `updateWind` (0x4F3730, 0x4F3AC0) | Read, for a state with `trees`: the 40 wind strengths (+0x43), written while `trees` is above 0. |
-| `fires` | `recountActiveFires` (0x401620 in both) | Read, for `smoke`: the fire counter (+11); 0x10 before it the entities' highest + 1 (+4) and from +0x14 the entities (0xE8 bytes: +0x28 state, 2 = active, +0x2A type, 9 = fire, +0x4C tile). |
+| `fires` | `recountActiveFires` (0x401620 in both) | Read, for `smoke` and the `fires` signal: the fire counter (+11); 0x10 before it the entities' highest + 1 (+4) and from +0x14 the entities (0xE8 bytes: +0x28 state, 2 = active, +0x2A type, 9 = fire, +0x4C tile). |
 | `entityMax` | the entity slot search (0x4082A0, 0x4082B0) | Read, for `smoke`: the entity array's length (+12: 3000, 6000 in Extreme). |
 | `buildings` | `UpdateTunneler` (0x54E6C0, 0x54EAE0) | Read, for `smoke`: the building on each tile (+0x8E7, a word per tile, behind `0F B7 0C 45` at +0x8E3); when Improved Tunnelers has patched that spot, 0x9D850 after the logic layer of `layers` (OpenSHC's TileMapState: BuildingLayer +0x2029B0, LogicLayer +0x165160, the same in both exes); without either burning buildings smoke like other fires (WARNING). |
 | `soundManager` | a call of the game's ambient sound (0x44A0F0, 0x44A320) | Read, for `sounds`: the sound manager (+3; +4 its Miles digital driver, +8 sound on). |

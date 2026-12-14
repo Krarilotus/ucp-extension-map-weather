@@ -4,15 +4,20 @@
 -- plugin supplies with setWeather (format: README.md). Without a plugin weather the module
 -- patches nothing.
 --
---   * Everything is a Map Render screen layer: drawn on the screen after a zoom module resampled
---     the map picture, below the screen texts and chat, the menus and the HUD. Only the map
---     editor's test panel takes input. When a zoom module enlarges the picture, they are
---     enlarged with the world (fewer, bigger particles); when it shrinks the picture, they keep
---     their screen size.
+--   * The particles are a Map Render layer (`draw = "map"`): drawn on the map picture after the
+--     map, below the overlays drawn after it, the screen texts and chat, the menus and the HUD.
+--     When a zoom module enlarges the picture, they are enlarged with the world (fewer, bigger
+--     particles); when it shrinks the picture, they keep their screen size. With `draw =
+--     "screen"` they are a Map Render screen layer instead: drawn on the screen after a zoom
+--     module resampled the picture, and a zoom change flies them away from or toward its point.
+--     Sheets, lightning, lens drops, smoke and heat are always a screen layer. Only the map
+--     editor's test panel takes input.
 --   * The particles move at (game speed / 50) ^ 0.43 times real time, 0.3 to 3: normal at 50,
---     half at 10, double at 250. While the game is paused the whole weather waits. The
---     weather state steps in lua every 100 ms and its dwell, fade and linger times run on weather
---     time (real time x the square root of the game speed / 50, 0.4 to 2.5).
+--     half at 10, double at 250. The weather state steps in lua every 100 ms; its dwell, fade
+--     and linger times are real time (`timing = "real"`) or weather time (`timing = "game"`: real
+--     time x the square root of the game speed / 50, 0.4 to 2.5). While the game is paused the
+--     particles keep falling at the last speed and the weather goes on (`pause = "run"`), or the
+--     whole weather waits (`pause = "wait"`).
 --     A gap of more than 5 s between steps (the game window was away) does not count, so the
 --     weather and the particles go on as they were. A new game or a loaded save starts it again.
 --   * The particles stay with the map when the view scrolls. Density and wind vary slightly with
@@ -22,7 +27,8 @@
 --     particle code is assembled without it.
 --   * Pressure is the number of enemy lords attacking the local player, from the moment their
 --     army sets out (AI attack phase 3) until it turns back (phase 7 and later). It tilts the
---     drift between states towards stronger ones; it never forces a state.
+--     drift between states towards stronger ones; it never forces a state. Signals (attacks,
+--     battle music, fires) can raise or lower single states' likelihood (`pressure.states`).
 --   * Sheets are textures from the plugin that tile the map (fog, clouds, dust): each state sets
 --     their strength, the wind and their drift move them, a depth makes them slide over the
 --     ground as the view scrolls, and a zoom range can fade them in or out. Lightning flashes the
@@ -42,8 +48,11 @@ local AOB = {
   -- handleMenuElementsCallbacks: the mouse (MouseState, +0x1A after B9; +0x10, +0x14 its x, y,
   -- +0x34 a left click this frame)
   menuMouse = "8B 56 10 8B 46 4C 8B 4E 0C 52 8B 50 08 03 56 08 8B 40 04 03 46 04 51 52 50 B9 ? ? ? ? E8",
-  -- head of handleBattleEndMusicTransition: the game mode (GameCore +0x68)
+  -- head of handleBattleEndMusicTransition: the game mode (GameCore +0x68) and the music state (+33)
   music = "A1 ? ? ? ? 56 57 BF 01 00 00 00 3B C7 8B F1 0F 84 ? ? ? ? 83 F8 06 0F 84 ? ? ? ? 83 3D ? ? ? ? 05",
+  -- head of the function that starts the battle music: the music fields it sets
+  battle = "83 3D ? ? ? ? 05 57 8B F9 0F 84 ? ? ? ? 53 56 8B 74 24 10 33 DB C7 05 ? ? ? ? 02 00 00 00 "
+    .. "89 1D ? ? ? ? C7 05 ? ? ? ? 05 00 00 00 89 1D ? ? ? ? 89 35 ? ? ? ?",
   -- determineGameTicksToPerform, after the tick rate is set (with the multiplayer catch-up): ecx is
   -- the tick period in ms; the 6-byte `mov [..], edi` at +16 is hooked
   tick = "8B 15 ? ? ? ? 8B 3D ? ? ? ? 2B D1 03 FA 89 3D ? ? ? ? 79 1D 8B C1 F7 D8",
@@ -114,6 +123,11 @@ local MAX_STATES = 16
 -- +0x2BD8 the player it attacks
 local PLAYER_SIZE = 0x39F4
 local AI_TYPE, AI_OUT1, AI_OUT2, ATTACK_PHASE, ATTACK_TARGET = 0x2300, 0x2210, 0x2244, 0x2BA4, 0x2BD8
+-- music state: +0x00 = 5 while battle music plays, +0x10 = 1 for a large army, +0x18 = 1 once
+-- the battle music ends
+local MUSIC_BATTLE, MUSIC_LEVEL, MUSIC_ENDING = 0x00, 0x10, 0x18
+-- the signals `pressure.states` can name, in the order they are read
+local SIGNALS = { "attacks", "battle", "fires" }
 -- from the game mode (GameCore +0x68): the game's tick count (GameCore +0x98; a new game sets it
 -- back) and the tick count at the last map or save load (GameCore +0xA0; written only by the
 -- loader)
@@ -194,6 +208,18 @@ local function readSpec(spec)
     end
   end
 
+  -- one of `names`; the first is the default
+  local function choice(t, key, names, path)
+    local v = t[key]
+    if v == nil then return names[1] end
+    if type(v) ~= "string" then typeError(path, "a string") return names[1] end
+    for _, n in ipairs(names) do
+      if v == n then return v end
+    end
+    warn(string.format('%s = "%s" is not one of "%s"; "%s"', path, v, table.concat(names, '", "'), names[1]))
+    return names[1]
+  end
+
   local out = { layers = {}, states = {}, byName = {} }
   if type(spec) ~= "table" then
     typeError("weather", "a table")
@@ -201,7 +227,14 @@ local function readSpec(spec)
   end
   known({ particles = true, states = true, start = true, pressure = true, windChange = true, windEase = true,
     motionStart = true, variation = true, sheets = true, lightning = true, lens = true,
-    sounds = true, smoke = true, heat = true })(spec, "weather")
+    sounds = true, smoke = true, heat = true, draw = true, blend = true, timing = true, pause = true,
+    windTurn = true, newGame = true })(spec, "weather")
+  out.draw = choice(spec, "draw", { "map", "screen" }, "draw")
+  out.blend = choice(spec, "blend", { "plain", "dither" }, "blend")
+  out.timing = choice(spec, "timing", { "real", "game" }, "timing")
+  out.pause = choice(spec, "pause", { "run", "wait" }, "pause")
+  out.windTurn = choice(spec, "windTurn", { "flip", "round" }, "windTurn")
+  out.newGame = choice(spec, "newGame", { "fade", "fresh" }, "newGame")
 
   local function color3(t, path)
     t = t or {}
@@ -527,13 +560,49 @@ local function readSpec(spec)
 
   out.start = stateRef(spec.start, "start") or out.states[1]
   local pr = tab(spec, "pressure", "pressure", true) or {}
-  known({ attacks = true, linger = true })(pr, "pressure")
+  known({ attacks = true, linger = true, states = true })(pr, "pressure")
   out.attacks = {}
   local attacks = tab(pr, "attacks", "pressure.attacks", true) or {}
   for i = 1, #attacks do
     out.attacks[i] = num(attacks, i, 1, 100, 1, "pressure.attacks[" .. i .. "]")
   end
   out.lingerLo, out.lingerHi = range(pr, "linger", 0, 3600, 0, "pressure.linger")
+  -- per state and signal: the factors of its weight and dwell at signal level 1, 2, ... (the
+  -- last one for every higher level)
+  local signals = {}
+  for _, sig in ipairs(SIGNALS) do signals[sig] = true end
+  local used = {}
+  for name, bySignal in pairs(tab(pr, "states", "pressure.states", true) or {}) do
+    local path = "pressure.states." .. tostring(name)
+    local st = type(name) == "string" and out.byName[name] or nil
+    if not st then
+      warn(path .. ": no state with this name")
+    elseif type(bySignal) ~= "table" then
+      typeError(path, "a table")
+    else
+      st.signal = {}
+      for sig, levels in pairs(bySignal) do
+        local p = path .. "." .. tostring(sig)
+        if not signals[sig] then
+          warn(p .. " is not a known signal")
+        elseif type(levels) ~= "number" and type(levels) ~= "table" then
+          typeError(p, "a number or a list of numbers")
+        else
+          if type(levels) == "number" then levels = { levels } end
+          local f = {}
+          for i = 1, #levels do f[i] = num(levels, i, 0, 100, 1, p .. "[" .. i .. "]") end
+          if #f > 0 then
+            st.signal[sig] = f
+            used[sig] = true
+          end
+        end
+      end
+    end
+  end
+  out.signals = {}
+  for _, sig in ipairs(SIGNALS) do
+    if used[sig] then out.signals[#out.signals + 1] = sig end
+  end
   out.windChangeLo, out.windChangeHi = range(spec, "windChange", 1, 3600, 30, "windChange")
   out.windEase = num(spec, "windEase", 0.1, 60, 3, "windEase")
   out.motionStart = num(spec, "motionStart", 0, 0.99, 0, "motionStart")
@@ -674,11 +743,24 @@ local function show(st, t)
   S.shown = st
 end
 
+-- A state's factor from the signals at their held levels (`pressure.states`): 1 without signals.
+local function signalFactor(st)
+  local f = 1
+  if st.signal then
+    for sig, factors in pairs(st.signal) do
+      local level = S.held[sig].level
+      if level > 0 then f = f * factors[math.min(level, #factors)] end
+    end
+  end
+  return f
+end
+
 -- The bias stretches the dwell of the strongest state by bias and shrinks the calmest one's by
--- 1 / bias, the states between on a sliding scale.
+-- 1 / bias, the states between on a sliding scale; the signals stretch or shrink it by the
+-- state's factor.
 local function dwellFactor(st)
-  if #W.states < 2 then return 1 end
-  return S.bias ^ ((st.order - 1) / (#W.states - 1) * 2 - 1)
+  if #W.states < 2 then return signalFactor(st) end
+  return S.bias ^ ((st.order - 1) / (#W.states - 1) * 2 - 1) * signalFactor(st)
 end
 
 local function enterCalm(st, t)
@@ -688,13 +770,14 @@ local function enterCalm(st, t)
   S.entered[st] = t
 end
 
--- Each next state's weight is multiplied by bias ^ (how many states stronger it is).
+-- Each next state's weight is multiplied by bias ^ (how many states stronger it is) and by its
+-- signal factor.
 local function pickNext(st, t)
   local total, choices = 0, {}
   for _, n in ipairs(st.next) do
     local last = S.entered[n.state]
     if n.state.cooldown <= 0 or last == nil or t - last >= n.state.cooldown then
-      local weight = n.weight * S.bias ^ (n.state.order - st.order)
+      local weight = n.weight * S.bias ^ (n.state.order - st.order) * signalFactor(n.state)
       choices[#choices + 1] = { state = n.state, weight = weight }
       total = total + weight
     end
@@ -788,13 +871,23 @@ end
 local function restart(t)
   local saved = pendingSave
   pendingSave = nil
-  -- each game its own weather: the random numbers start from the clock
-  rng = (rng ~ u32(D + OFF.NOW)) & 0xFFFFFFFF
-  if rng == 0 then rng = 0x2545F491 end
+  if W.newGame == "fresh" then
+    -- each game its own weather: the random numbers start from the clock
+    rng = (rng ~ u32(D + OFF.NOW)) & 0xFFFFFFFF
+    if rng == 0 then rng = 0x2545F491 end
+  end
   S.entered = {}
   S.shown = nil
-  -- the start state at once, not faded in from nothing
+  S.held = {}
+  for _, sig in ipairs(W.signals) do S.held[sig] = { level = 0 } end
+  -- "fresh": the start state at once; "fade": it fades in from nothing (the layers' mix, the
+  -- speed and the size as the start state has them)
   S.from = params(W.start)
+  if W.newGame == "fade" then
+    for k in pairs(S.from) do
+      if k ~= "speed" and k ~= "size" and not k:match("^l%d") then S.from[k] = 0 end
+    end
+  end
   S.to = S.from
   S.flashState, S.flashNext = nil, nil
   dropFields()
@@ -815,10 +908,10 @@ local function restart(t)
   w32(D + OFF.RESET, 1)
 end
 
--- The bias for the number of AI lords attacking the local player: their army has set out (phase
--- 3) and not yet turned back (7 and later).
-local function attackBias()
-  if not A.players then return 1 end
+-- The number of AI lords attacking the local player: their army has set out (phase 3) and not
+-- yet turned back (7 and later).
+local function attackCount()
+  if not A.players then return 0 end
   local me = u32(A.me)
   local count = 0
   for p = 1, 8 do
@@ -829,9 +922,24 @@ local function attackBias()
       if phase >= 3 and phase <= 6 then count = count + 1 end
     end
   end
-  if count == 0 then return 1 end
+  return count
+end
+
+-- The bias for the attacking lords (`pressure.attacks`).
+local function attackBias(count)
+  if count == 0 or #W.attacks == 0 then return 1 end
   return W.attacks[math.min(count, #W.attacks)]
 end
+
+-- The signals' levels now: attacking lords; battle music 1, for a large army 2; burning fires.
+local LEVEL = {
+  attacks = attackCount,
+  battle = function()
+    if u32(A.music + MUSIC_BATTLE) ~= 5 or u32(A.music + MUSIC_ENDING) ~= 0 then return 0 end
+    return u32(A.music + MUSIC_LEVEL) == 1 and 2 or 1
+  end,
+  fires = function() return u32(A.fireCount) end,
+}
 
 -- The motion speed for the rate the game ticks at (1000 / the tick period in ms), or with Time
 -- Provider for the game speed setting of the game mode; kept while the game is paused, real time
@@ -877,16 +985,19 @@ local function step()
   local now = u32(D + OFF.NOW) / 1000
   local gap = S.last and now - S.last or 0
   if gap < 0 or gap > 5 then gap = 0 end
-  -- paused: the weather waits
+  -- paused: with `pause = "wait"` the weather waits
   local paused = isPaused()
-  w32(D + OFF.MENU, (paused and not (A.paused and u32(A.paused) ~= 0)) and 1 or 0)
-  if paused then gap = 0 end
+  local wait = W.pause == "wait"
+  w32(D + OFF.MENU, (wait and paused and not (A.paused and u32(A.paused) ~= 0)) and 1 or 0)
+  if wait and paused then gap = 0 end
   S.last = now
-  -- weather time (how long states last, fade and wait, lightning): real time sped up by the
-  -- square root of the game speed (0.4..2.5 x), so at a high game speed a spell of weather is
-  -- shorter but never only seconds long; real time (lens drops, thunder delays) beside it
+  -- weather time (how long states last, fade and wait, lightning): real time, or with `timing =
+  -- "game"` real time sped up by the square root of the game speed (0.4..2.5 x), so at a high
+  -- game speed a spell of weather is shorter but never only seconds long; real time (lens drops,
+  -- thunder delays) beside it
   local f = speedFactor()
-  local mix = math.max(0.4, math.min(2.5, math.sqrt(gameRate())))
+  local mix = 1
+  if W.timing == "game" then mix = math.max(0.4, math.min(2.5, math.sqrt(gameRate()))) end
   S.real = (S.real or 0) + gap
   local t = (S.time or 0) + gap * mix
   S.time = t
@@ -990,9 +1101,10 @@ local function step()
   -- storm motion runs on motion time
   S.clock = S.clock + gap * f
 
-  -- the bias rises at once and falls after the linger time; the current state's remaining dwell
-  -- follows it
-  local b = attackBias()
+  -- the bias and each signal's level rise at once and fall after the linger time; the current
+  -- state's remaining dwell follows them
+  local count = attackCount()
+  local b = attackBias(count)
   local bias = S.bias
   if b >= S.bias then
     bias, S.biasEnd = b, nil
@@ -1000,7 +1112,23 @@ local function step()
     if S.biasEnd == nil then S.biasEnd = t + between(W.lingerLo, W.lingerHi) end
     if t >= S.biasEnd then bias, S.biasEnd = b, nil end
   end
-  if bias ~= S.bias then
+  local held = false
+  for _, sig in ipairs(W.signals) do
+    local h = S.held[sig]
+    local v = sig == "attacks" and count or LEVEL[sig]()
+    local level = h.level
+    if v >= level then
+      level, h.ends = v, nil
+    else
+      if h.ends == nil then h.ends = t + between(W.lingerLo, W.lingerHi) end
+      if t >= h.ends then level, h.ends = v, nil end
+    end
+    if level ~= h.level then
+      h.level = level
+      held = true
+    end
+  end
+  if bias ~= S.bias or held then
     S.bias = bias
     local f = dwellFactor(S.calm)
     S.calmEnd = t + (S.calmEnd - t) * f / S.calmFactor
@@ -1010,25 +1138,34 @@ local function step()
   if t >= S.calmEnd then enterCalm(pickNext(S.calm, t), t) end
   show(S.calm, t)
 
-  -- the wind blows any way over the map: across the screen and up or down it (seen at a slant,
-  -- up and down counts 0.6). A change turns it by up to about 70 degrees (now and then up to
-  -- 150), so it swings round through the diagonals, and it changes strength.
+  -- `windTurn = "flip"`: the wind blows across the screen; a change keeps its side or (one in
+  -- four) turns to the other, and it changes strength. "round": it blows any way over the map,
+  -- across the screen and up or down it (seen at a slant, up and down counts 0.6); a change turns
+  -- it by up to about 70 degrees (now and then up to 150), so it swings round through the
+  -- diagonals, and it changes strength.
   local function windNow()
     local k = smooth((t - S.windStart) / W.windEase)
     return S.windFrom + (S.windTo - S.windFrom) * k, (S.windFromY or 0) + ((S.windToY or 0) - (S.windFromY or 0)) * k
   end
   if t >= S.windNext then
     local fx, fy = windNow()
-    local ang
-    if (S.windTo or 0) == 0 and (S.windToY or 0) == 0 then
-      ang = rand() < 0.5 and 0 or math.pi
+    if W.windTurn == "round" then
+      local ang
+      if (S.windTo or 0) == 0 and (S.windToY or 0) == 0 then
+        ang = rand() < 0.5 and 0 or math.pi
+      else
+        ang = math.atan(S.windToY or 0, S.windTo)
+      end
+      ang = ang + between(-1, 1) * (rand() < 0.15 and 2.6 or 1.2)
+      local m = between(0.25, 1)
+      S.windFrom, S.windFromY = fx, fy
+      S.windTo, S.windToY = m * math.cos(ang), m * math.sin(ang)
     else
-      ang = math.atan(S.windToY or 0, S.windTo)
+      local sign = (S.windTo < 0) and -1 or 1
+      if rand() < 0.25 then sign = -sign end
+      S.windFrom = fx
+      S.windTo = sign * between(0.25, 1)
     end
-    ang = ang + between(-1, 1) * (rand() < 0.15 and 2.6 or 1.2)
-    local m = between(0.25, 1)
-    S.windFrom, S.windFromY = fx, fy
-    S.windTo, S.windToY = m * math.cos(ang), m * math.sin(ang)
     S.windStart = t
     S.windNext = t + between(W.windChangeLo, W.windChangeHi)
   end
@@ -1317,7 +1454,8 @@ isPaused = function()
   return A.modal ~= nil and MENU_IDS[u32(A.modal)] == true
 end
 
--- The players' data and the local player, bound only for a weather with attack states.
+-- The players' data and the local player, bound only for a weather with attack pressure or the
+-- attacks signal.
 local function bindAttacks()
   local site = scan("attacks")
   local players = u32(site + 30) - AI_TYPE
@@ -1326,16 +1464,28 @@ local function bindAttacks()
   A.players = players
 end
 
+-- The battle music state, bound only for a weather with the battle signal.
+local function bindBattle(music)
+  local battle = scan("battle")
+  local state = u32(music + 33)
+  if u32(battle + 2) ~= state or u32(battle + 42) ~= state + MUSIC_BATTLE
+    or u32(battle + 52) ~= state + MUSIC_ENDING or u32(battle + 58) ~= state + MUSIC_LEVEL then
+    fail("the battle music fields are not where expected")
+  end
+  A.music = state
+end
+
 -- The SSE2 blend's constants for a colour {r, g, b}, per colour mode (565, then 555 at +0x100),
--- eight words each, 16-byte aligned: 256, the blue, green and red masks, blue, green, red, the
--- kept top bit, the red shift, masks of 1 to 7 lanes.
-local function writeBlend(xk, color)
+-- eight words each, 16-byte aligned: the full strength (256 for T.row, 32 for the particles'
+-- plain blend), the blue, green and red masks, blue, green, red, the kept top bit, the red shift,
+-- masks of 1 to 7 lanes.
+local function writeBlend(xk, color, full)
   local r, g, b = math.floor(color[1]), math.floor(color[2]), math.floor(color[3])
   local function words(at, v)
     for k = 0, 3 do w32(at + 4 * k, v | (v << 16)) end
   end
   local function block(at, gMask, rShift, top, cr, cg, cb)
-    for k, v in ipairs({ 256, 31, gMask, 31, cb, cg, cr, top }) do words(at + 16 * (k - 1), v) end
+    for k, v in ipairs({ full or 256, 31, gMask, 31, cb, cg, cr, top }) do words(at + 16 * (k - 1), v) end
     w32(at + 128, rShift)
     for n = 1, 7 do
       for k = 0, n - 1 do core.writeSmallInteger(at + 128 + 16 * n + 2 * k, 0xFFFF) end
@@ -1345,10 +1495,10 @@ local function writeBlend(xk, color)
   block(xk + 0x100, 31, 10, 0x8000, r >> 3, g >> 3, b >> 3)
 end
 
-local function blendConstants(color)
+local function blendConstants(color, full)
   local xk = core.allocate(2 * 0x100 + 16, true)
   xk = (xk + 15) & ~15
-  writeBlend(xk, color)
+  writeBlend(xk, color, full)
   return xk
 end
 
@@ -3091,14 +3241,34 @@ end
 local function install()
   -- find everything first; nothing is patched before all of it was found
   local render = modules["map-render"]
-  A.gamemode = u32(scan("music") + 1)
+  local music = scan("music")
+  A.gamemode = u32(music + 1)
   local timeProvider = modules.timeprovider ~= nil
   if timeProvider then log(INFO, "Map Weather: Time Provider runs the game ticks; the particles follow the game speed setting") end
   local found, err = pcall(bindSpeed, timeProvider)
   if not found then log(ERROR, "Map Weather: the particles ignore the game speed: " .. tostring(err)) end
-  if #W.attacks > 0 then
+  -- the signals a weather uses; one that is not found stays at level 0
+  local uses = {}
+  for _, sig in ipairs(W.signals) do uses[sig] = true end
+  if #W.attacks > 0 or uses.attacks then
     local ok, err = pcall(bindAttacks)
     if not ok then log(ERROR, "Map Weather: attack pressure is off: " .. tostring(err)) end
+  end
+  if uses.battle then
+    local ok, err = pcall(bindBattle, music)
+    if not ok then
+      LEVEL.battle = function() return 0 end
+      log(ERROR, "Map Weather: the battle music signal is off: " .. tostring(err))
+    end
+  end
+  if uses.fires then
+    local ok, at = pcall(scan, "fires")
+    if ok then
+      A.fireCount = u32(at + 11)
+    else
+      LEVEL.fires = function() return 0 end
+      log(ERROR, "Map Weather: the fires signal is off: " .. tostring(at))
+    end
   end
 
   -- memory
@@ -3107,7 +3277,13 @@ local function install()
   local sine = core.allocate(256 * 4, true)
   for k = 0, 255 do w32(sine + 4 * k, fix(math.sin(2 * math.pi * k / 256))) end
 
-  local xk = blendConstants(W.color)
+  -- the particles' blend: T.row's 256 steps (`blend = "dither"`) or 32 (`blend = "plain"`)
+  local full = W.blend == "dither" and 256 or 32
+  local lcolor = false
+  for _, l in ipairs(W.layers) do
+    if l.color then lcolor = true end
+  end
+  local xk = blendConstants(W.color, full)
   local r, g, b = math.floor(W.color[1]), math.floor(W.color[2]), math.floor(W.color[3])
   w32(D + OFF.C565, spread565(r, g, b))
   w32(D + OFF.C555, spread555(r, g, b))
@@ -3138,8 +3314,11 @@ local function install()
     w32(L + 24, math.floor(l.alpha * 1024 + 0.5))
     w32(L + 32, fix(l.sizeLo))
     w32(L + 36, fix(l.sizeHi - l.sizeLo))
-    -- its colour's blend constants (the particles' colour unless it has its own)
-    w32(L + 40, l.color and blendConstants(l.color) or xk)
+    -- its colour's blend constants and spread (the particles' colour unless it has its own)
+    local c = l.color or W.color
+    w32(L + 40, l.color and blendConstants(l.color, full) or xk)
+    w32(L + 44, spread565(math.floor(c[1]), math.floor(c[2]), math.floor(c[3])))
+    w32(L + 48, spread555(math.floor(c[1]), math.floor(c[2]), math.floor(c[3])))
   end
 
   local pad = utils.createLuaFunctionWrapper(function(registers)
@@ -3161,13 +3340,15 @@ local function install()
     pcall(quietSounds)
     return registers
   end)
-  -- the map's orientation, so the frame a turn shows gets a step at once (sheets follow turns)
-  if not A.orientation then
-    local okO, at = pcall(scan, "orientation")
-    if okO and at then A.orientation = u32(at + 1) end
+  local map = W.draw == "map"
+  local slant = false
+  for _, l in ipairs(W.layers) do
+    if l.slant > 0 then slant = true end
   end
   local values = {
-    ORIENTATION = A.orientation or 0, TURN = A.orientation and 1 or 0,
+    MAPDRAW = map and 1 or 0, DITHER = W.blend == "dither" and 1 or 0, FLY = map and 0 or 1,
+    FREEZE = W.pause == "wait" and 1 or 0, WINDY = W.windTurn == "round" and 1 or 0,
+    LCOLOR = lcolor and 1 or 0, SLANT = slant and 1 or 0,
     GAMEMODE = A.gamemode, TIMEGET = V.timeGetTime, RESX = V.resX, RESY = V.resY,
     HUDFLAG = V.menuBar, SURFPTR = V.surface, CAMX = V.camX, CAMY = V.camY,
     VIEWX = V.viewX, VIEWY = V.viewY, ZOOMOUT = V.zoomedOut,
@@ -3185,6 +3366,13 @@ local function install()
     NDROPS = 0, DRAW_LENS = 0, HEAT_ON = W.heat and 1 or 0, DRAW_HEAT = 0, DROP_SIZE = templates.DROP_SIZE, LENS_TW = templates.LENS_TW,
   }
   installSheets()
+  -- the map's orientation, so the frame a turn shows gets a step at once (sheets follow turns)
+  if #LIVE > 0 and not A.orientation then
+    local okO, at = pcall(scan, "orientation")
+    if okO and at then A.orientation = u32(at + 1) end
+  end
+  values.ORIENTATION = A.orientation or 0
+  values.TURN = (#LIVE > 0 and A.orientation) and 1 or 0
   if #W.sounds > 0 or W.thunder then installSounds() end
   values.NSMOKE, values.DRAW_SMOKE = 0, 0
   if W.smoke then
@@ -3282,6 +3470,10 @@ local function install()
   values.BLIT = assemble(templates.blit)
   values.SPAWN = assemble(templates.spawn)
   values.SHOW = assemble(templates.show)
+  if not map then
+    values.ZOOMFLY = assemble(templates.zoomFly)
+    values.FLYPART = assemble(templates.fly)
+  end
   values.PARTICLES = assemble(templates.particles)
   if #LIVE > 0 then values.DRAW_SHEETS = assemble(templates.sheets) end
   if W.flash then values.DRAW_FLASH = assemble(templates.flash) end
@@ -3323,7 +3515,9 @@ local function install()
     values.DRAW_HEAT = assemble(templates.heat)
   end
   if values.NSMOKE > 0 then values.DRAW_SMOKE = assemble(templates.smoke) end
-  values.VIEW = assemble(templates.view)
+  values.VIEW = assemble(map and templates.mapView or templates.view)
+  -- the screen layer draws in a game (else it only has the editor's test panel)
+  values.SCREEN_GAME = (not map or #LIVE > 0 or W.flash or W.lens or W.heat or values.NSMOKE > 0) and 1 or 0
   -- the map editor's weather test panel; without winProcHandler its clicks reach the editor too
   values.PANEL, values.DRAW_PANEL = 0, 0
   local okEd, errEd = pcall(function()
@@ -3360,7 +3554,7 @@ local function install()
     A.panelMouse = mouse
   end)
   if not okEd then log(WARNING, "Map Weather: no weather test panel in the map editor: " .. tostring(errEd)) end
-  local screen = assemble(templates.screen)
+  local screen = (values.SCREEN_GAME > 0 or values.PANEL > 0) and assemble(templates.screen)
   local draw = assemble(templates.frame)
   -- the main loop's last check (both its paths meet there): the sounds' watch
   local site = A.sound and A.paused and pauseSite + 0xA7
@@ -3376,7 +3570,7 @@ local function install()
   -- the tick scheduler stores its tick period
   if A.tick then core.insertCode(A.tick + 16, 6, { 0x89, 0x0D, core.itob(D + OFF.TICK) }, nil, "after") end
   render:addLayer(draw)
-  render:addScreenLayer(screen)
+  if screen then render:addScreenLayer(screen) end
   w32(D + OFF.ON, 1)
 end
 

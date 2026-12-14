@@ -70,7 +70,8 @@ T.FIRE_MAX = 64
 -- them, set by the loop), +LAST the end of the live ones seen so far this frame
 -- one layer: +0 share bound (of 65536), +4 lowest fall speed, +8 fall speed range
 -- (16.16 px per ms), +12 sway (px), +16 sway speed (1/65536 turns per ms), +20 wind factor
--- (16.16), +24 alpha (0..1024), +28 mask table, +32 smallest width, +36 width range (16.16 px), +40 its colour's blend constants
+-- (16.16), +24 alpha (0..1024), +28 mask table, +32 smallest width, +36 width range (16.16 px), +40 its
+-- colour's blend constants, +44, +48 its colour spread (565, 555)
 T.LAYER_SIZE = 0x40
 T.MAX_LAYERS = 4
 -- one particle: +0 x, +4 y (16.16 screen px), +8 fall speed (16.16 px per ms), +12 sway
@@ -118,7 +119,8 @@ T.LENS_MAX = 32
 -- fixed 64 KB for source, names and output, and every name takes some of it.
 
 -- The layer routine: runs on the map picture before the overlays and screen texts. Steps lua
--- every 100 ms, checks the screen, then goes on to T.view.
+-- every 100 ms. With MAPDRAW it checks the screen, then goes on to T.mapView, which draws the
+-- particles on the map picture; else T.screen draws them.
 T.frame = [[
   cmp dword [D_ON], 0
   je fr_ret
@@ -126,6 +128,7 @@ T.frame = [[
   mov ecx, eax
   sub ecx, [D_NOW]
   mov [D_NOW], eax
+if FREEZE > 0
   ; paused: no time passes for the weather
   cmp dword [PAUSED], 0
   jne fr_still
@@ -135,6 +138,7 @@ T.frame = [[
 fr_still:
   xor ecx, ecx
 fr_run:
+end if
   cmp ecx, LIFE
   jbe fr_rdt
   mov ecx, LIFE
@@ -144,6 +148,7 @@ fr_rdt:
   jbe fr_dtok
   mov ecx, 100
 fr_dtok:
+if NSMOKE > 0
   ; game time: real time x the game speed set by lua
   mov edx, ecx
   imul edx, [D_GSPD]
@@ -154,6 +159,7 @@ fr_dtok:
   pop edx
   shr edx, 16
   mov [D_GDT], edx
+end if
   ; motion time: real time x the speed set by lua
   imul ecx, [D_SPD]
   add ecx, [D_FRAC]
@@ -181,14 +187,44 @@ fr_step:
   mov [D_NEXT], eax
   call PAD
 fr_nostep:
-  cmp dword [D_RESET], 0
+if MAPDRAW > 0
+  cmp dword [D_ON], 0
   je fr_ret
+end if
+  cmp dword [D_RESET], 0
+  je fr_noreset
   mov edi, PARTS
   mov ecx, PARTS_DW
   xor eax, eax
   cld
   rep stosd
   mov [D_RESET], eax
+fr_noreset:
+if MAPDRAW > 0
+  ; the map editor: only while its test panel plays a weather
+  cmp dword [GAMEMODE], 1
+  jne fr_game
+  cmp dword [D_EDPLAY], 0
+  je fr_ret
+fr_game:
+  mov ebp, [RESX]
+  mov ebx, [RESY]
+  cmp dword [HUDFLAG], 2
+  je fr_full
+  sub ebx, 0x80
+fr_full:
+  cmp ebp, 1
+  jl fr_ret
+  cmp ebp, SURF_W
+  jg fr_ret
+  cmp ebx, 1
+  jl fr_ret
+  cmp ebx, SURF_ROWS
+  jg fr_ret
+  mov [D_W], ebp
+  mov [D_H], ebx
+  jmp VIEW
+end if
 fr_ret:
   ret
 ]]
@@ -217,10 +253,116 @@ wt_ret:
   ret
 ]]
 
--- The particles' drawing factors for this frame, then T.particles. Called by T.screen, so they
--- are drawn on the screen after a zoom module's resampling, one mask pixel per screen pixel:
--- their cost does not grow when the picture is shrunk. Their width follows the world where it
--- is enlarged (zoom above 1) and keeps its screen size elsewhere.
+-- `draw = "map"`: the picture's scale and the drawing factors for this frame, then T.particles.
+-- Particles are drawn on the map picture at their place times its scale (map picture pixels per
+-- screen pixel). Where the picture is shrunk by taking one pixel per screen pixel, each mask pixel
+-- covers every picture pixel its screen pixel can be taken from, so the screen shows the mask as
+-- drawn.
+T.mapView = [[
+  mov ecx, [SCALE]
+  cmp ecx, 0x400
+  jb mv_ret
+  cmp ecx, 0x40000
+  ja mv_ret
+  ; width factor (16.16): the world's enlargement (zoom, at least 1) times the scale
+  mov eax, [ZOOM]
+  cmp eax, 0x10000
+  jae mv_zlo
+  mov eax, 0x10000
+mv_zlo:
+  cmp eax, 0x100000
+  ja mv_ret
+  mov dword [D_CELL], 0x10000
+  mov dword [D_ADD], 0
+  mov [D_PLACE], ecx
+  cmp ecx, 0x10000
+  jbe mv_fac
+  cmp dword [SMOOTH], 0
+  je mv_cells
+  ; shrunk and blended: one scale step wider
+  mov [D_ADD], ecx
+  jmp mv_fac
+mv_cells:
+  ; shrunk by taking pixels: the mask stays in screen pixels, one cell per screen pixel
+  mov [D_CELL], ecx
+  mov dword [D_PLACE], 0x10000
+  mov [D_FAC], eax
+  jmp mv_facok
+mv_fac:
+  cmp eax, 0x10000
+  je mv_fac1
+  ; zoom and scale are rounded separately; their product is snapped to 1/1024 (Smooth Zoom's
+  ; views give exactly 1 or 1/2)
+  mul ecx
+  shrd eax, edx, 16
+  add eax, 32
+  and eax, 0xFFFFFFC0
+  mov [D_FAC], eax
+  jmp mv_facok
+mv_fac1:
+  mov [D_FAC], ecx
+mv_facok:
+  mov eax, ebp
+  imul eax, ecx
+  shr eax, 16
+  mov edx, SURF_W
+  sub edx, [CAMX]
+  cmp eax, edx
+  jle mv_pwok
+  mov eax, edx
+mv_pwok:
+  test eax, eax
+  jle mv_ret
+  mov [D_PW], eax
+  mov eax, ebx
+  imul eax, ecx
+  shr eax, 16
+  mov edx, SURF_ROWS
+  sub edx, [CAMY]
+  cmp eax, edx
+  jle mv_phok
+  mov eax, edx
+mv_phok:
+  test eax, eax
+  jle mv_ret
+  mov [D_PH], eax
+  mov edi, [SURFPTR]
+  test edi, edi
+  jz mv_ret
+  mov eax, [CAMY]
+  imul eax, eax, PITCH
+  add edi, eax
+  mov eax, [CAMX]
+  lea edi, [edi+eax*2]
+  mov [D_BASE], edi
+  mov dword [D_MSPREAD], 0x07E0F81F
+  mov eax, [D_C565]
+  mov [D_CSPREAD], eax
+  mov dword [D_ABIT], 0
+  mov dword [D_XK], X565
+  cmp dword [COLORMODE], 0x565
+  je mv_cols
+  mov dword [D_MSPREAD], 0x03E07C1F
+  mov eax, [D_C555]
+  mov [D_CSPREAD], eax
+  mov dword [D_ABIT], 0x8000
+  mov dword [D_XK], X555
+mv_cols:
+  ; the colour as one pixel
+  mov edx, eax
+  shr edx, 16
+  or eax, edx
+  and eax, 0xFFFF
+  mov [D_CPIX], eax
+  jmp PARTICLES
+mv_ret:
+  ret
+]]
+
+-- `draw = "screen"`: the particles' drawing factors for this frame, then T.particles. Called by
+-- T.screen, so they are drawn on the screen after a zoom module's resampling, one mask pixel per
+-- screen pixel: their cost does not grow when the picture is shrunk. Their width follows the world
+-- where it is enlarged (zoom above 1) and keeps its screen size elsewhere.
 T.view = [[
   mov ecx, [SCALE]
   cmp ecx, 0x400
@@ -257,19 +399,146 @@ vw_ret:
   ret
 ]]
 
+-- `draw = "screen"`, each frame before T.particles moves them: the zoom (screen px per world px;
+-- the zoomed-out view without a zoom module halves it). A change of it by f this frame sets
+-- [D_ZF] = f, and T.fly moves every particle away from the zoom's point (Map Render's anchor,
+-- else the middle) by f, like flying through them. Keeps ecx and edx.
+T.zoomFly = [[
+  push ecx
+  push edx
+  mov dword [D_ZF], 0
+  mov eax, [ZOOM]
+  cmp dword [ZOOMOUT], 0
+  je zf_ze
+  cmp eax, 0x10000
+  jb zf_ze
+  shr eax, 1
+zf_ze:
+  mov ecx, [D_ZP]
+  mov [D_ZP], eax
+  test ecx, ecx
+  jz zf_done
+  cmp eax, ecx
+  je zf_done
+  xor edx, edx
+  shld edx, eax, 16
+  shl eax, 16
+  cmp edx, ecx
+  jae zf_done
+  div ecx
+  cmp eax, 0x4000
+  jb zf_done
+  cmp eax, 0x40000
+  ja zf_done
+  mov [D_ZF], eax
+  mov ecx, eax
+  mul ecx
+  shrd eax, edx, 16
+  mov [D_ZF2], eax
+  ; the point: the zoom module's, else the middle
+  mov eax, [ANCHORX]
+  test eax, eax
+  jns zf_ax
+  mov eax, [D_W]
+  shr eax, 1
+zf_ax:
+  shl eax, 16
+  mov [D_AX], eax
+  mov eax, [ANCHORY]
+  test eax, eax
+  jns zf_ay
+  mov eax, [D_H]
+  shr eax, 1
+zf_ay:
+  shl eax, 16
+  mov [D_AY], eax
+zf_done:
+  pop edx
+  pop ecx
+  ret
+]]
+
+-- The particle in slot esi in a frame whose zoom changed by [D_ZF]: moved away from the zoom's
+-- point by it. One pushed out of the area starts anew anywhere, fading in (wrapping them would
+-- pile them up at the far edge); zooming out, 1 - f x f of them start anew anywhere, so the edges
+-- fill. Returns eax = 0: it moves on as usual, 1: it is new (draw it), 2: its slot is emptied.
+T.fly = [[
+  mov eax, [esi]
+  sub eax, [D_AX]
+  imul dword [D_ZF]
+  shrd eax, edx, 16
+  add eax, [D_AX]
+  mov [esi], eax
+  mov eax, [esi+4]
+  sub eax, [D_AY]
+  imul dword [D_ZF]
+  shrd eax, edx, 16
+  add eax, [D_AY]
+  mov [esi+4], eax
+  mov eax, [esi]
+  sar eax, 16
+  cmp eax, -16
+  jl fl_out
+  mov ecx, [D_W]
+  add ecx, 16
+  cmp eax, ecx
+  jge fl_out
+  mov eax, [esi+4]
+  sar eax, 16
+  cmp eax, -64
+  jl fl_out
+  mov ecx, [D_H]
+  add ecx, 64
+  cmp eax, ecx
+  jl fl_in
+fl_out:
+  mov eax, 2
+  cmp esi, [D_AEND]
+  jae fl_ret
+  xor ecx, ecx
+  call SPAWN
+  mov eax, 1
+  ret
+fl_in:
+  xor eax, eax
+  cmp dword [D_ZF], 0x10000
+  jae fl_ret
+  cmp esi, [D_AEND]
+  jae fl_ret
+  mov eax, [D_RNG]
+  mov edx, eax
+  shl edx, 13
+  xor eax, edx
+  mov edx, eax
+  shr edx, 17
+  xor eax, edx
+  mov edx, eax
+  shl edx, 5
+  xor eax, edx
+  mov [D_RNG], eax
+  shr eax, 16
+  cmp eax, [D_ZF2]
+  mov eax, 0
+  jb fl_ret
+  xor ecx, ecx
+  call SPAWN
+  mov eax, 1
+fl_ret:
+  ret
+]]
+
 -- Moves, fades and respawns every particle in screen pixels; T.show draws each. Particles stay
 -- with the map: each frame they move against the view's move (Map Render's viewX/viewY, halved in
 -- the zoomed-out view, divided by the scale). A frame with a new scale or zoomed-out view, or a
--- jump of more than 256 picture pixels or of half the picture, moves nothing. A zoom change by f
--- moves every particle away from the zoom's point (Map Render's anchor, else the middle) by f,
--- like flying through them; zooming out, 1 - f x f of them start anew anywhere. Particles live in
--- columns -16 to width + 16 and rows -64 to height + 64 and wrap around in both, so the strip the
--- view uncovers gets the particles of the strip it leaves. One that falls out at the bottom comes
--- back as a new particle at the top. With STORM, particles move through an
--- eddy field on the map while [D_MOVE] is set: three waves of the sine table (512 px across,
--- 512 px down, 1024 px along the diagonal) whose phases in time lua sets. Across: turbulence x
--- (3 x down wave + diagonal) / 4 joins the wind. Up: the fall is scaled by 1 - lift x (3 x across
--- wave + diagonal) / 4, from 16 px above the picture.
+-- jump of more than 256 picture pixels or of half the picture, moves nothing. With FLY a zoom
+-- change moves them as T.fly does. Particles live in columns -16 to width + 16 and rows -64 to
+-- height + 64 and wrap around in both, so the strip the view uncovers gets the particles of the
+-- strip it leaves. One that falls out at the bottom comes back as a new particle at the top. With
+-- STORM, particles move through an eddy field on the map while [D_MOVE] is set: three waves of
+-- the sine table (512 px across, 512 px down, 1024 px along the diagonal) whose phases in time
+-- lua sets. Across: turbulence x (3 x down wave + diagonal) / 4 joins the wind. Up: the fall is
+-- scaled by 1 - lift x (3 x across wave + diagonal) / 4, from 16 px above the picture. With
+-- WINDY the wind also blows up or down the screen.
 T.particles = [[
   ; the view's move since the last frame in picture pixels: ecx across, edx down
   mov eax, [VIEWX]
@@ -288,59 +557,9 @@ pt_vfull:
   xor eax, eax
   mov [D_SHX], eax
   mov [D_SHY], eax
-  mov [D_ZF], eax
-  ; the zoom (screen px per world px; the zoomed-out view without a zoom module halves it): a
-  ; change of it by f this frame moves every particle away from the zoom's point by f
-  push ecx
-  push edx
-  mov eax, [ZOOM]
-  cmp dword [ZOOMOUT], 0
-  je pt_ze
-  cmp eax, 0x10000
-  jb pt_ze
-  shr eax, 1
-pt_ze:
-  mov ecx, [D_ZP]
-  mov [D_ZP], eax
-  test ecx, ecx
-  jz pt_zdone
-  cmp eax, ecx
-  je pt_zdone
-  xor edx, edx
-  shld edx, eax, 16
-  shl eax, 16
-  cmp edx, ecx
-  jae pt_zdone
-  div ecx
-  cmp eax, 0x4000
-  jb pt_zdone
-  cmp eax, 0x40000
-  ja pt_zdone
-  mov [D_ZF], eax
-  mov ecx, eax
-  mul ecx
-  shrd eax, edx, 16
-  mov [D_ZF2], eax
-  ; the point: the zoom module's, else the middle
-  mov eax, [ANCHORX]
-  test eax, eax
-  jns pt_ax
-  mov eax, [D_W]
-  shr eax, 1
-pt_ax:
-  shl eax, 16
-  mov [D_AX], eax
-  mov eax, [ANCHORY]
-  test eax, eax
-  jns pt_ay
-  mov eax, [D_H]
-  shr eax, 1
-pt_ay:
-  shl eax, 16
-  mov [D_AY], eax
-pt_zdone:
-  pop edx
-  pop ecx
+if FLY > 0
+  call ZOOMFLY
+end if
   mov eax, [SCALE]
   add eax, [ZOOMOUT]
   cmp eax, [D_VKEY]
@@ -443,69 +662,17 @@ pt_faded:
   mov eax, ecx
 pt_life:
   mov [esi+24], eax
+if FLY > 0
   cmp dword [D_ZF], 0
   je pt_nozoom
-  mov eax, [esi]
-  sub eax, [D_AX]
-  imul dword [D_ZF]
-  shrd eax, edx, 16
-  add eax, [D_AX]
-  mov [esi], eax
-  mov eax, [esi+4]
-  sub eax, [D_AY]
-  imul dword [D_ZF]
-  shrd eax, edx, 16
-  add eax, [D_AY]
-  mov [esi+4], eax
-  ; pushed out of the area: a new particle anywhere, fading in (wrapping them would pile them
-  ; up at the far edge)
-  mov eax, [esi]
-  sar eax, 16
-  cmp eax, -16
-  jl pt_zout
-  mov ecx, [D_W]
-  add ecx, 16
-  cmp eax, ecx
-  jge pt_zout
-  mov eax, [esi+4]
-  sar eax, 16
-  cmp eax, -64
-  jl pt_zout
-  mov ecx, [D_H]
-  add ecx, 64
-  cmp eax, ecx
-  jl pt_zin
-pt_zout:
-  cmp esi, [D_AEND]
-  jae pt_kill
-  xor ecx, ecx
-  call SPAWN
-  jmp pt_show
-pt_zin:
-  ; zooming out the particles gather toward the point: 1 - f x f of them start anew anywhere,
-  ; so the edges fill
-  cmp dword [D_ZF], 0x10000
-  jae pt_nozoom
-  cmp esi, [D_AEND]
-  jae pt_nozoom
-  mov eax, [D_RNG]
-  mov edx, eax
-  shl edx, 13
-  xor eax, edx
-  mov edx, eax
-  shr edx, 17
-  xor eax, edx
-  mov edx, eax
-  shl edx, 5
-  xor eax, edx
-  mov [D_RNG], eax
-  shr eax, 16
-  cmp eax, [D_ZF2]
-  jb pt_nozoom
-  xor ecx, ecx
-  call SPAWN
-  jmp pt_show
+  call FLYPART
+  test eax, eax
+  jz pt_nozoom
+  dec eax
+  jz pt_show
+  jmp pt_kill
 pt_nozoom:
+end if
   mov eax, [D_SHX]
   sub [esi], eax
   mov eax, [D_SHY]
@@ -525,12 +692,14 @@ end if
   shrd eax, edx, 16
   imul eax, [D_DT]
   add [esi], eax
+if WINDY > 0
   ; the wind's up-down part
   mov eax, [D_WINDY]
   imul dword [edi+20]
   shrd eax, edx, 16
   imul eax, [D_DT]
   add [esi+4], eax
+end if
 pt_wrap:
   mov eax, [esi]
   sar eax, 16
@@ -654,11 +823,13 @@ pt_sfall:
   shrd eax, edx, 16
   imul eax, [D_DT]
   add [esi], eax
+if WINDY > 0
   mov eax, [D_WINDY]
   imul dword [edi+20]
   shrd eax, edx, 16
   imul eax, [D_DT]
   add [esi+4], eax
+end if
   jmp pt_wrap
 end if
 ]]
@@ -667,13 +838,19 @@ end if
 -- (Map Render's zoom above 1) and keeps its screen size elsewhere.
 T.show = [[
   mov edi, [esi+16]
-  ; the layer's colour (+40: its blend constants for 565, 555 at +0x100)
+if LCOLOR > 0
+  ; the layer's colour (+40: its blend constants for 565, 555 at +0x100; +44, +48 its colour
+  ; spread for 565, 555)
   mov eax, [edi+40]
+  mov edx, [edi+44]
   cmp dword [COLORMODE], 0x565
   je sh_col
   add eax, 0x100
+  mov edx, [edi+48]
 sh_col:
   mov [D_XK], eax
+  mov [D_CSPREAD], edx
+end if
   ; strength: life x layer alpha (0..1024)
   mov eax, [esi+24]
   imul eax, [edi+24]
@@ -765,8 +942,10 @@ sh_strong:
   sar edx, 16
   imul edx, [D_PLACE]
   sar edx, 16
+if SLANT > 0
   ; a slanted mask starts its shift left of the particle
   sub ecx, [ebx+20]
+end if
   mov [D_L], ecx
   mov [D_T], edx
   mov edi, ebx
@@ -785,8 +964,16 @@ sh_ret:
   ret
 ]]
 
+-- Blends a mask: with DITHER each row through T.row, else (`blend = "plain"`) toward the colour
+-- in 32 steps. With MAPDRAW a mask cell can span several picture pixels (a picture shrunk by
+-- taking pixels).
 T.blit = [[
-; ecx = left, edx = top (screen pixels), edi = mask, [D_A] = strength.
+; ecx = left, edx = top (cells), edi = mask, [D_A] = strength. Cell n spans the picture pixels
+; from n x cell up to (n + 1) x cell.
+if MAPDRAW > 0
+  cmp dword [D_CELL], 0x10000
+  jne bl_cells
+end if
   ; one pixel per cell: rows and columns are clipped to the picture once; each row is blended
   ; eight pixels at a time with SSE2 (lanes past the row masked off), except a last partial group
   ; that would reach past the picture, which goes one pixel at a time
@@ -859,7 +1046,103 @@ bf_r0:
 bf_row:
   push esi
   push edi
+if DITHER > 0
   call ROW
+else
+  mov ecx, [D_BCOLS]
+bf_quad:
+  test ecx, ecx
+  jle bf_one
+  mov eax, [esi]
+  or eax, [esi+4]
+  jz bf_qnext
+  ; per channel: (ground x (32 - strength) + colour x strength) / 32, strength = coverage x
+  ; [D_A] / 1024; the constants at [D_XK]: +0 32, +16 blue mask, +32 green mask, +48 red mask,
+  ; +64 blue, +80 green, +96 red, +112 top bit, +128 red shift, +144 + 16 x (n - 1) n lanes
+  mov ebx, [D_XK]
+  movdqu xmm0, [edi]
+  movq xmm1, qword [esi]
+  punpcklbw xmm1, xmm6
+  psllw xmm1, 6
+  pmulhuw xmm1, xmm7
+  cmp ecx, 8
+  jge bf_qall
+  mov eax, ecx
+  shl eax, 4
+  pand xmm1, [ebx+eax+128]
+bf_qall:
+  movdqa xmm2, [ebx]
+  psubw xmm2, xmm1
+  movdqa xmm3, xmm0
+  pand xmm3, [ebx+16]
+  pmullw xmm3, xmm2
+  movdqa xmm4, [ebx+64]
+  pmullw xmm4, xmm1
+  paddw xmm3, xmm4
+  psrlw xmm3, 5
+  movdqa xmm4, xmm0
+  psrlw xmm4, 5
+  pand xmm4, [ebx+32]
+  pmullw xmm4, xmm2
+  movdqa xmm5, [ebx+80]
+  pmullw xmm5, xmm1
+  paddw xmm4, xmm5
+  psrlw xmm4, 5
+  psllw xmm4, 5
+  por xmm3, xmm4
+  movdqa xmm4, xmm0
+  psrlw xmm4, [ebx+128]
+  pand xmm4, [ebx+48]
+  pmullw xmm4, xmm2
+  movdqa xmm5, [ebx+96]
+  pmullw xmm5, xmm1
+  paddw xmm4, xmm5
+  psrlw xmm4, 5
+  psllw xmm4, [ebx+128]
+  por xmm3, xmm4
+  pand xmm0, [ebx+112]
+  por xmm3, xmm0
+  movdqu [edi], xmm3
+bf_qnext:
+  add esi, 8
+  add edi, 16
+  sub ecx, 8
+  jmp bf_quad
+bf_one:
+  mov ecx, [D_BY]
+  test ecx, ecx
+  jz bf_rend
+bf_px:
+  movzx eax, byte [esi]
+  inc esi
+  imul eax, [D_A]
+  shr eax, 10
+  jz bf_pnext
+  ; ground x (32 - strength) + colour x strength, per spread channel; the 555 top bit stays
+  movzx edx, word [edi]
+  mov ebp, edx
+  shl edx, 16
+  or edx, ebp
+  and edx, [D_MSPREAD]
+  mov ebx, 32
+  sub ebx, eax
+  imul edx, ebx
+  imul eax, [D_CSPREAD]
+  add edx, eax
+  shr edx, 5
+  and edx, [D_MSPREAD]
+  mov eax, edx
+  shr eax, 16
+  or edx, eax
+  and ebp, [D_ABIT]
+  or edx, ebp
+  mov [edi], dx
+bf_pnext:
+  add edi, 2
+  dec ecx
+  jnz bf_px
+bf_rend:
+end if
   pop edi
   pop esi
   add esi, [D_BK]
@@ -870,6 +1153,110 @@ bf_done:
   pop ebx
   pop esi
   ret
+if MAPDRAW > 0
+bl_cells:
+  push esi
+  lea esi, [edi+24]
+  imul ecx, [D_CELL]
+  mov [D_BX], ecx
+  imul edx, [D_CELL]
+  mov [D_BY], edx
+  mov eax, [edi]
+  mov [D_BCOLS], eax
+  mov eax, [edi+4]
+  mov [D_BROWS], eax
+bl_row:
+  cmp dword [D_BROWS], 0
+  je bl_bend
+  mov edx, [D_BY]
+  mov eax, edx
+  add eax, [D_CELL]
+  mov [D_BY], eax
+  sar edx, 16
+  sar eax, 16
+  mov [D_BYEND], eax
+bl_prow:
+  cmp edx, [D_BYEND]
+  jge bl_rownext
+  cmp edx, 0
+  jl bl_pnext
+  cmp edx, [D_PH]
+  jge bl_bend
+  mov ebp, edx
+  imul ebp, ebp, PITCH
+  add ebp, [D_BASE]
+  push edx
+  push esi
+  mov ebx, [D_BX]
+  mov eax, [D_BCOLS]
+  mov [D_BK], eax
+bl_col:
+  movzx eax, byte [esi]
+  inc esi
+  mov ecx, ebx
+  add ebx, [D_CELL]
+  imul eax, [D_A]
+  shr eax, 10
+  jz bl_cnext
+  ; the cell's columns on the picture
+  sar ecx, 16
+  mov edx, ebx
+  sar edx, 16
+  cmp edx, [D_PW]
+  jle bl_xend
+  mov edx, [D_PW]
+bl_xend:
+  test ecx, ecx
+  jns bl_xbeg
+  xor ecx, ecx
+bl_xbeg:
+  cmp ecx, edx
+  jge bl_cnext
+  mov [D_BXEND], edx
+bl_px:
+  ; ground x (32 - strength) + colour x strength, per spread channel; the 555 top bit stays
+  movzx edx, word [ebp+ecx*2]
+  mov edi, edx
+  shl edi, 16
+  or edi, edx
+  and edi, [D_MSPREAD]
+  and edx, [D_ABIT]
+  push edx
+  push eax
+  neg eax
+  add eax, 32
+  imul edi, eax
+  pop eax
+  mov edx, eax
+  imul edx, [D_CSPREAD]
+  add edi, edx
+  shr edi, 5
+  and edi, [D_MSPREAD]
+  mov edx, edi
+  shr edx, 16
+  or edi, edx
+  pop edx
+  or edi, edx
+  mov [ebp+ecx*2], di
+  inc ecx
+  cmp ecx, [D_BXEND]
+  jl bl_px
+bl_cnext:
+  dec dword [D_BK]
+  jnz bl_col
+  pop esi
+  pop edx
+bl_pnext:
+  inc edx
+  jmp bl_prow
+bl_rownext:
+  add esi, [D_BCOLS]
+  dec dword [D_BROWS]
+  jmp bl_row
+bl_bend:
+  pop esi
+  ret
+end if
 ]]
 
 -- Blends one row of pixels toward a colour: esi = coverage bytes (0..32), edi = first pixel,
@@ -1234,10 +1621,15 @@ rc_gall:
 
 -- The screen layer (Map Render): after a zoom module resampled the picture, so its cost is one
 -- screen whatever the zoom. Sets the map area, the colour mode, the zoom and the screen's corner
--- on the map, then draws the smoke, the particles, the sheets, the flash and the lens drops.
+-- on the map, then draws the smoke, the particles (`draw = "screen"`), the sheets, the flash and
+-- the lens drops. SCREEN_GAME is 0 when it only has the map editor's test panel to draw.
 T.screen = [[
   cmp dword [D_ON], 0
   je sc_ret
+if SCREEN_GAME = 0
+  cmp dword [GAMEMODE], 1
+  jne sc_ret
+end if
   mov ebp, [RESX]
   mov ebx, [RESY]
   cmp dword [HUDFLAG], 2
@@ -1319,7 +1711,9 @@ sc_weather:
   mov [D_W], eax
   mov eax, [D_PH]
   mov [D_H], eax
+if MAPDRAW = 0
   call VIEW
+end if
 if NSHEETS > 0
   call DRAW_SHEETS
 end if
