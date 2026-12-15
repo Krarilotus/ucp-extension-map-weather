@@ -1,0 +1,12 @@
+meta:
+  version: 1.0.0
+options:
+- url: map-weather.experimental.lens_drops
+  name: map-weather-experimental-lens-drops
+  display: UCP2Switch
+  contents:
+    type: boolean
+    value: false
+  header: '{{lens_drops}}'
+  text: '{{lens_drops_tooltip}}'
+  category: ['{{qol}}', '{{cat_display_camera}}']
