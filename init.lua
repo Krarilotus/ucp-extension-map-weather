@@ -371,7 +371,7 @@ local function readSpec(spec)
   out.max = math.floor(num(p, "max", 1, MAX_PARTICLES, 1000, "particles.max"))
   local layers = tab(p, "layers", "particles.layers") or {}
   local knownLayer = known({ share = true, size = true, speed = true, alpha = true, sway = true,
-    swayTime = true, wind = true, soft = true, stretch = true, slant = true, name = true,
+    swayTime = true, wind = true, soft = true, stretch = true, slant = true, depth = true, steady = true, name = true,
     optIn = true, color = true })
   for i, l in ipairs(layers) do
     local path = "particles.layers[" .. i .. "]"
@@ -393,10 +393,12 @@ local function readSpec(spec)
         alpha = num(l, "alpha", 0, 1, 1, path .. ".alpha"),
         sway = num(l, "sway", 0, 16, 0, path .. ".sway"),
         swayTime = num(l, "swayTime", 0.5, 60, 4, path .. ".swayTime"),
-        wind = num(l, "wind", 0, 4, 1, path .. ".wind"),
+        wind = num(l, "wind", 0, 8, 1, path .. ".wind"),
         soft = num(l, "soft", 0, 1, 0, path .. ".soft"),
-        stretch = num(l, "stretch", 1, 8, 1, path .. ".stretch"),
+        stretch = num(l, "stretch", 1, 16, 1, path .. ".stretch"),
         slant = num(l, "slant", 0, 2, 0, path .. ".slant"),
+        depth = num(l, "depth", 0, 0.9, 0, path .. ".depth"),
+        steady = l.steady == true,
         name = type(l.name) == "string" and l.name or nil,
         optIn = l.optIn == true,
         color = l.color ~= nil and color3(tab(l, "color", path .. ".color", true), path .. ".color") or nil,
@@ -408,7 +410,7 @@ local function readSpec(spec)
   local knownState = known({ name = true, density = true, speed = true, size = true, wind = true,
     dwell = true, fade = true, fadeOut = true, cooldown = true, next = true, gust = true,
     turbulence = true, lift = true, sheets = true, lightning = true, lens = true, layers = true,
-    trees = true, sounds = true, shade = true, cover = true, heat = true })
+    trees = true, sounds = true, shade = true, cover = true, heat = true, haze = true })
   for i, s in ipairs(states) do
     local path = "states[" .. i .. "]"
     if i > MAX_STATES then
@@ -434,6 +436,7 @@ local function readSpec(spec)
         lift = num(s, "lift", 0, 1, 0, path .. ".lift"),
         lens = num(s, "lens", 0, 1, 0, path .. ".lens"),
         heat = num(s, "heat", 0, 1, 0, path .. ".heat"),
+        haze = num(s, "haze", 0, 1, 0, path .. ".haze"),
         trees = num(s, "trees", 0, 1, 0, path .. ".trees"),
         shade = num(s, "shade", 0, 1, 0, path .. ".shade"),
         cover = num(s, "cover", 0, 1, 0, path .. ".cover"),
@@ -547,6 +550,7 @@ end
 ---------------------------------------------------------------------------------------
 
 local W                 -- the weather (readSpec)
+local experimental = { lens = false }   -- the GUI settings, read before any plugin sets a weather
 local A = {}            -- game addresses
 local V                 -- the map picture's binding (Map Render)
 local D                 -- data block
@@ -565,6 +569,7 @@ local THUNDER                   -- thunder's clips and samples: { clips, handles
 local stepThunder               -- plays a flash's thunder (defined with the sounds)
 local coverSheets               -- the sheets' thickness (defined below)
 local stepSmoke, clearSmoke     -- smoke from fires (defined below)
+local fireNumbers
 local masksBuilt = false
 local rng = 0x2545F491
 
@@ -639,7 +644,7 @@ local turbDrift = drift(4, 12, function() return between(0.6, 1.4) end)
 local function params(st)
   local p = { density = st.density, speed = st.speed, size = st.size, wind = st.wind, gust = st.gust,
     turbulence = st.turbulence, lift = st.lift, lens = st.lens, trees = st.trees, shade = st.shade,
-    cover = st.cover, heat = st.heat }
+    cover = st.cover, heat = st.heat, haze = st.haze }
   for k, v in ipairs(st.sheet) do p["s" .. k] = v end
   for k, v in ipairs(st.layer) do p["l" .. k] = v end
   for k, v in ipairs(st.sound) do p["a" .. k] = v end
@@ -1061,7 +1066,8 @@ local function step()
   -- an enlarged world shows less of it: fewer, bigger particles
   local zoom = u32(V.zoom) / 65536
   if zoom < 1 then zoom = 1 end
-  local active = math.min(count, math.floor(c.density * vary * count / (zoom * zoom) + 0.5))
+  -- layers with depth show fewer particles lower on the screen: more are spawned to keep the mean
+  local active = math.min(count, math.floor(c.density * vary * count * (W.depthBoost or 1) / (zoom * zoom) + 0.5))
   w32(D + OFF.AEND, PARTS + active * templates.PART_SIZE)
   w32(D + OFF.SPEED, fix(c.speed))
   w32(D + OFF.SIZE, fix(c.size))
@@ -1095,6 +1101,7 @@ local function step()
   slantLayers(wind, c.speed)
   if W.lens then stepDrops(S.real, c.lens) end
   if W.heat then w32(D + OFF.HEAT, math.floor((c.heat or 0) * 1024 + 0.5)) end
+  if W.haze then w32(D + OFF.HAZE, math.floor((c.haze or 0) * 1024 + 0.5)) end
   stepLayers(c)
   if A.wind then stepTrees(c.trees) end
   if A.sound then stepSounds(c) end
@@ -1902,17 +1909,42 @@ local function bindFires()
   end
 end
 
--- the world place (pixels of the normal view, on the view's axes) of a tile's top
+-- the world place (pixels of the normal view, on the view's axes) of a tile's top; kept per tile
+-- until the next look for fires or a turn of the map (worldX / worldY, cleared by forgetPlaces)
+local worldX, worldY = {}, {}
+local function forgetPlaces() worldX, worldY = {}, {} end
 local function tileWorld(t)
+  local wx = worldX[t]
+  if wx then return wx, worldY[t] end
   local O = ORIENT[u32(A.orientation)] or ORIENT[0]
   local x, y = tileX[t], tileY[t]
   local h = core.readByte(A.heights + t) & 0xFF
-  return O.x + O.xd * (x - y) + O.xs * (x + y),
-    O.y + O.yd * (x - y) + O.ys * (x + y) - s32(A.lift + 4 * h)
+  wx = O.x + O.xd * (x - y) + O.xs * (x + y)
+  local wy = O.y + O.yd * (x - y) + O.ys * (x + y) - s32(A.lift + 4 * h)
+  worldX[t], worldY[t] = wx, wy
+  return wx, wy
+end
+
+-- Does a fire on tile t still have something to burn: a building or a pitch ditch (tile flag 8)
+-- on it or next to it? Flames left over once the building is gone die down without new smoke.
+local PITCH = 0x8
+local function fueled(t)
+  local b, logic = A.buildings, A.logic
+  for dy = -400, 400, 400 do
+    for dx = -1, 1 do
+      local n = t + dy + dx
+      if n >= 0 and n < TILES then
+        if b and core.readSmallInteger(b + 2 * n) ~= 0 then return true end
+        if logic and u32(logic + 4 * n) & PITCH ~= 0 then return true end
+      end
+    end
+  end
+  return false
 end
 
 local function gatherFires()
   squarePlaces()
+  forgetPlaces()
   local cells, list = {}, {}
   local count = math.min(A.entityMax or 3000, u32(A.fires + 4))
   -- in the map editor a fire entity may sit in another state than in a match (a save opened
@@ -1935,7 +1967,7 @@ local function gatherFires()
             t, ex, ey, tileX[t], tileY[t]))
         end
       end
-      if t < TILES then
+      if t < TILES and fueled(t) then
         local key = (tileY[t] // 3) * 200 + tileX[t] // 3
         local cell = cells[key]
         if not cell then
@@ -2020,23 +2052,50 @@ local function gatherFires()
   end
   -- keep each fire's owed puffs and how long it has burnt from where it was before (the one
   -- that burnt longest when fires merge)
+  -- (the old fires by 96 px cells, so each new one only looks at the old ones around it)
+  local grid = {}
+  for _, o in ipairs(smokeFires) do
+    local key = (o.y // 96) * 100000 + o.x // 96
+    local bucket = grid[key]
+    if not bucket then
+      bucket = {}
+      grid[key] = bucket
+    end
+    bucket[#bucket + 1] = o
+  end
   for _, f in ipairs(fires) do
-    for _, o in ipairs(smokeFires) do
-      if math.abs(o.x - f.x) < 96 and math.abs(o.y - f.y) < 96 and (not f.age or o.age > f.age) then
-        f.carry, f.age, f.wasInView, f.known = o.carry, o.age, o.inView, true
+    local cx, cy = f.x // 96, f.y // 96
+    for dy = -1, 1 do
+      for dx = -1, 1 do
+        local bucket = grid[(cy + dy) * 100000 + cx + dx]
+        if bucket then
+          for _, o in ipairs(bucket) do
+            if math.abs(o.x - f.x) < 96 and math.abs(o.y - f.y) < 96 and (not f.age or o.age > f.age) then
+              f.carry, f.age, f.wasInView, f.known = o.carry, o.age, o.inView, true
+            end
+          end
+        end
       end
     end
     f.carry = f.carry or rand()
     f.age = f.age or 0
+    -- the running sum of the tiles' weights, to pick a puff's tile by halving
+    local cum, sum = {}, 0
+    for i = 1, #f.tiles do
+      sum = sum + f.weights[i]
+      cum[i] = sum
+    end
+    f.cum = cum
   end
   smokeFires = fires
 end
 
 -- A new puff of fire f; with age (0..1) one that has already lived that share of its life, risen,
 -- drifted and grown as far (a column that was there before the map loaded).
--- A fire's smoke builds up while it burns: its heat rises from 0.35 to 1 over its first 45 s
--- (game time), and puffs then live longer (a taller column) and are thicker.
-local function heat(f) return math.min(1, 0.35 + f.age / 45 * 0.65) end
+-- A fire's smoke builds up while it burns: its heat rises from 0 to 1 over its first 60 s (game
+-- time), and puffs then live longer (a taller column) and are thicker, so a short fire stays thin.
+local HEAT_TIME = 60
+local function heat(f) return smooth(math.min(1, f.age / HEAT_TIME)) end
 
 -- a fire's puffs: their life in seconds, start radius and rise (world px a second)
 local function puffLife(f)
@@ -2072,7 +2131,7 @@ end
 -- alive x their mean area, 2.25 x the start radius as they grow, over the column), and each is
 -- as opaque as makes k of them, at half cover on average (soft edges), add up to the column's
 -- thickness: 1.3 x `alpha` (how opaque a big fire's column is at most; 0.45 at 0.35), 15 % less for small fires, times
--- the fire's build-up;
+-- the fire's build-up (15 % when it catches, full after HEAT_TIME);
 -- at most 0.6 a puff.
 local function puffAlpha(f)
   local r0, life = puffRadius(f), puffLife(f)
@@ -2082,29 +2141,51 @@ local function puffAlpha(f)
   local alive = puffRate(f) * (f.share or 1) * life
   local k = alive * math.pi * mean * mean / (width * height)
   local dense = math.max(0, math.min(1, (math.sqrt(f.whole or f.n) - 1) / 6))
-  local thick = math.min(0.85, 1.3 * W.smoke.alpha) * (0.85 + 0.15 * dense) * (0.55 + 0.45 * heat(f))
+  local thick = math.min(0.85, 1.3 * W.smoke.alpha) * (0.85 + 0.15 * dense) * (0.15 + 0.85 * heat(f))
   return math.min(0.6, 2 * (1 - (1 - thick) ^ (1 / math.max(k, 1))))
 end
 
 -- each live puff's tile and that tile's world place when it rose (so it can follow a turn)
 local puffBase = {}
 
+-- A fire's puff numbers, worked out once per look for fires (they change only with its age and
+-- share, slowly): life, start radius, rise, puffs a second and opacity.
+fireNumbers = function(f)
+  local c = { life = puffLife(f), radius = puffRadius(f), rise = puffRise(f), rate = puffRate(f),
+    alpha = puffAlpha(f) }
+  f.numbers = c
+  return c
+end
+
 -- A fire's puffs rise from its burning tiles at random (a building's tile twice as often), so
 -- smoke covers the whole fire; the more tiles burn, the bigger they are.
-local function newPuff(f, age)
+local slotsFullUntil = -1     -- every slot was taken at this time: no search before then
+local function newPuff(f, age, t)
   local S2 = W.smoke
   local max = S2.max
+  if t and t < slotsFullUntil then return false end
   for _ = 1, max do
     smokeSlot = smokeSlot % max + 1
     local at = SMOKE + (smokeSlot - 1) * templates.SMOKE_SIZE
     if u32(at + 24) == 0 then
-      local pick = rand() * f.n
       local tile, weight = f.tiles[#f.tiles], f.weights[#f.tiles]
-      for i, t in ipairs(f.tiles) do
-        pick = pick - f.weights[i]
-        if pick < 0 then
-          tile, weight = t, f.weights[i]
-          break
+      local cum = f.cum
+      if cum then
+        local pick = rand() * cum[#cum]
+        local lo, hi = 1, #cum
+        while lo < hi do
+          local mid = (lo + hi) // 2
+          if cum[mid] > pick then hi = mid else lo = mid + 1 end
+        end
+        tile, weight = f.tiles[lo], f.weights[lo]
+      else
+        local pick = rand() * f.n
+        for i, t2 in ipairs(f.tiles) do
+          pick = pick - f.weights[i]
+          if pick < 0 then
+            tile, weight = t2, f.weights[i]
+            break
+          end
         end
       end
       local bx, by = tileWorld(tile)
@@ -2116,13 +2197,14 @@ local function newPuff(f, age)
       local whole = math.sqrt(f.whole or f.n)
       local size = math.min(whole, 8)
       local big = math.max(0, math.min(1, (whole - 4) / 12))
-      local r0 = puffRadius(f)
+      local c = f.numbers or fireNumbers(f)
+      local r0 = c.radius
       local spread = 12 + r0 * 0.3
-      local life = puffLife(f) * between(0.8, 1.2) * 1000
+      local life = c.life * between(0.8, 1.2) * 1000
       local ms = (age or 0) * life
       local r = r0 * between(0.8, 1.2)
       local grow = r0 * between(2, 3) / life
-      local rise = puffRise(f) * between(0.8, 1.2) / 1000
+      local rise = c.rise * between(0.8, 1.2) / 1000
       local drift = between(0.6, 1)
       local wind = s32(D + OFF.WIND) / 65536 * drift
       w32(at, fix(bx + between(-spread, spread) + wind * ms))
@@ -2134,17 +2216,20 @@ local function newPuff(f, age)
       w32(at + 20, math.floor(ms))
       w32(at + 32, fix(drift))
       -- so the column stays see-through (see puffAlpha)
-      w32(at + 28, math.floor(puffAlpha(f) * 1024 + 0.5))
+      w32(at + 28, math.floor(c.alpha * 1024 + 0.5))
       w32(at + 24, math.floor(life))
-      return
+      return true
     end
   end
+  if t then slotsFullUntil = t + 0.25 end
+  return false
 end
 
 -- The map turned: every fire's place for the new orientation, and each puff moved with the tile
 -- it rose from, keeping its offset (rise and drift stay up and sideways on the screen).
 local smokeOrient
 local function turnSmoke()
+  forgetPlaces()
   for _, f in ipairs(smokeFires) do
     local x, y = 0, 0
     for i, t in ipairs(f.tiles) do
@@ -2191,7 +2276,7 @@ stepSmoke = function(t)
     local vw, vh = u32(D + OFF.PW) / ze, u32(D + OFF.PH) / ze
     local want = 0
     for _, f in ipairs(smokeFires) do
-      if first then f.age = 45 end
+      if first then f.age = HEAT_TIME end
       local reach = puffRadius(f) * 3 + 150
       f.inView = f.x > vx - reach and f.x < vx + vw + reach and f.y > vy - 200 and f.y < vy + vh + 900
       f.want = f.inView and puffRate(f) * puffLife(f) * 1.2 or 0
@@ -2201,12 +2286,16 @@ stepSmoke = function(t)
     for _, f in ipairs(smokeFires) do
       f.share = f.inView and k or 0
       f.boost = math.min(2.5, 1 / k)
+      fireNumbers(f)
     end
+    slotsFullUntil = -1
     -- the first look after a start or a load, or a fire that came into view: its column as it
     -- would be by now
     for _, f in ipairs(smokeFires) do
       if f.inView and (first or (f.known and not f.wasInView)) then
-        for _ = 1, math.floor(puffRate(f) * f.share * puffLife(f)) do newPuff(f, rand()) end
+        for _ = 1, math.floor(f.numbers.rate * f.share * f.numbers.life) do
+          if not newPuff(f, rand(), t) then break end
+        end
       end
     end
   end
@@ -2263,10 +2352,14 @@ stepSmoke = function(t)
   for _, f in ipairs(smokeFires) do
     f.age = f.age + dt
     -- puffs a second: rate x (1 + 0.35 per tile), at most 12, times its share of the slots
-    f.carry = f.carry + puffRate(f) * (f.share or 1) * dt
+    local c = f.numbers or fireNumbers(f)
+    f.carry = f.carry + c.rate * (f.share or 1) * dt
     while f.carry >= 1 do
       f.carry = f.carry - 1
-      newPuff(f)
+      if f.share == 0 or not newPuff(f, nil, t) then
+        f.carry = f.carry % 1
+        break
+      end
     end
   end
 end
@@ -3179,7 +3272,16 @@ local function install()
     w32(L + 36, fix(l.sizeHi - l.sizeLo))
     -- its colour's blend constants (the particles' colour unless it has its own)
     w32(L + 40, l.color and blendConstants(l.color) or xk)
+    -- depth: the share of its particles hidden at the bottom of the screen (none at the top)
+    w32(L + 44, math.floor(l.depth * 65536 + 0.5))
+    w32(L + 48, l.steady and 1 or 0)
   end
+  -- the mean share depth hides: more particles make up for it
+  local hidden = 0
+  for _, l in ipairs(W.layers) do hidden = hidden + (total > 0 and l.share / total or 0) * l.depth / 2 end
+  W.depthBoost = 1 / (1 - hidden)
+  -- haze: faint fog over the top of the screen in states that set it
+  for _, st in ipairs(W.states) do if st.haze > 0 then W.haze = true end end
 
   local pad = utils.createLuaFunctionWrapper(function(registers)
     safeStep()
@@ -3249,16 +3351,23 @@ local function install()
     -- the field row blended for the screen row, a zero on each side
     values.FROW = core.allocate(templates.FIELD_W + 32, true)
   end
-  if #LIVE > 0 or W.flash then
+  values.HAZE_ON, values.DRAW_HAZE = W.haze and 1 or 0, 0
+  if #LIVE > 0 or W.flash or W.haze then
     -- one row of coverage: gathered from a sheet's texture, or full for a flash
     values.ROWBUF = core.allocate(SURF_W + 32, true)
     values.TEXBUF = core.allocate(SURF_W + 32, true)
     values.FSTRIP = core.allocate(SURF_W + 32, true)
   end
   if #LIVE > 0 then values.NSHEETS, values.SHEET_DATA = #LIVE, SHEETS end
-  if W.flash then
+  if W.flash or W.haze then
     values.FULLBUF = core.allocate(SURF_W + 16, true)
     core.setMemory(values.FULLBUF, 32, SURF_W + 16)
+  end
+  if W.haze then
+    values.HZXK = blendConstants(W.color)
+    values.HAZE_H = math.floor(0.45 * 65536)
+  end
+  if W.flash then
     values.ENV = core.allocate(4 * templates.FLASH_STEPS, true)
     for k, v in ipairs(FLASH_SHAPE) do w32(values.ENV + 4 * (k - 1), v) end
     values.FLXK = blendConstants(W.lightning.color)
@@ -3324,6 +3433,7 @@ local function install()
   values.PARTICLES = assemble(templates.particles)
   if #LIVE > 0 then values.DRAW_SHEETS = assemble(templates.sheets) end
   if W.flash then values.DRAW_FLASH = assemble(templates.flash) end
+  if W.haze then values.DRAW_HAZE = assemble(templates.haze) end
   if W.lens then
     values.LENS_RESOLVE = assemble(templates.lensResolve)
     values.DRAW_LENS = assemble(templates.lens)
@@ -3441,6 +3551,11 @@ function M:setWeather(spec)
     return false
   end
   if #out.layers == 0 or #out.states == 0 then return false end
+  -- lens drops are experimental: only with the setting on, whatever the weather asks for
+  if out.lens and not experimental.lens then
+    out.lens = nil
+    log(INFO, "Map Weather: lens drops are off (experimental, see the module's settings)")
+  end
   W = out
   -- the map picture's binding; Map Render reports why it is missing
   local bound, view = pcall(function() return modules["map-render"]:binding() end)
@@ -3479,7 +3594,10 @@ function M:setWeather(spec)
   return true
 end
 
-function M:enable(config) end
+function M:enable(config)
+  local e = type(config) == "table" and config.experimental or nil
+  experimental.lens = type(e) == "table" and e.lens_drops == true
+end
 
 function M:disable(config) end
 

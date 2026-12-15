@@ -39,6 +39,7 @@ T.OFF = {
   SLR = 0x418, FV = 0x41C, FN = 0x420, TS = 0x428, TLAST = 0x430, TFR = 0x438, TACC = 0x440,
   EDON = 0x480, EDPLAY = 0x484, EDX = 0x488, EDY = 0x48C, EDW = 0x490, EDH = 0x494, EDPIC = 0x498,
   EDHIT = 0x49C, EDHELD = 0x4A0, EDSEEN = 0x4A4, MX = 0x4A8, MY = 0x4AC,
+  HAZE = 0x4B0, HZN = 0x4B4, HZY = 0x4B8,
 }
 T.DATA_SIZE = 0x500
 -- fires that shimmer: +0 x, +4 y (16.16 world px of the normal view: the middle of the hot air),
@@ -70,7 +71,9 @@ T.FIRE_MAX = 64
 -- them, set by the loop), +LAST the end of the live ones seen so far this frame
 -- one layer: +0 share bound (of 65536), +4 lowest fall speed, +8 fall speed range
 -- (16.16 px per ms), +12 sway (px), +16 sway speed (1/65536 turns per ms), +20 wind factor
--- (16.16), +24 alpha (0..1024), +28 mask table, +32 smallest width, +36 width range (16.16 px), +40 its colour's blend constants
+-- (16.16), +24 alpha (0..1024), +28 mask table, +32 smallest width, +36 width range (16.16 px), +40 its colour's blend constants,
+-- +44 depth (0..65536: the share of its particles hidden at the bottom of the screen), +48 1 =
+-- steady (storm turbulence and lift leave it alone: it falls in straight lines)
 T.LAYER_SIZE = 0x40
 T.MAX_LAYERS = 4
 -- one particle: +0 x, +4 y (16.16 screen px), +8 fall speed (16.16 px per ms), +12 sway
@@ -275,10 +278,10 @@ T.particles = [[
   mov eax, [VIEWX]
   mov edx, [VIEWY]
   cmp dword [ZOOMOUT], 0
-  je pt_vfull
+  je @f
   sar eax, 1
   sar edx, 1
-pt_vfull:
+@@:
   mov ecx, eax
   sub ecx, [D_VX]
   mov [D_VX], eax
@@ -324,18 +327,18 @@ pt_ze:
   ; the point: the zoom module's, else the middle
   mov eax, [ANCHORX]
   test eax, eax
-  jns pt_ax
+  jns @f
   mov eax, [D_W]
   shr eax, 1
-pt_ax:
+@@:
   shl eax, 16
   mov [D_AX], eax
   mov eax, [ANCHORY]
   test eax, eax
-  jns pt_ay
+  jns @f
   mov eax, [D_H]
   shr eax, 1
-pt_ay:
+@@:
   shl eax, 16
   mov [D_AY], eax
 pt_zdone:
@@ -363,18 +366,18 @@ pt_zdone:
   idiv dword [SCALE]
   mov edx, ecx
   test edx, edx
-  jns pt_vax
+  jns @f
   neg edx
-pt_vax:
+@@:
   mov edi, [D_W]
   shl edi, 15
   cmp edx, edi
   jae pt_vdone
   mov edx, eax
   test edx, edx
-  jns pt_vay
+  jns @f
   neg edx
-pt_vay:
+@@:
   mov edi, [D_H]
   shl edi, 15
   cmp edx, edi
@@ -388,9 +391,9 @@ pt_vdone:
   mov [D_LAST], esi
   mov eax, [D_AEND]
   cmp eax, [D_CEND]
-  jbe pt_cend
+  jbe @f
   mov [D_CEND], eax
-pt_cend:
+@@:
 if STORM
   cmp dword [D_MOVE], 0
   je pt_loop
@@ -512,8 +515,12 @@ pt_nozoom:
   sub [esi+4], eax
 if STORM
   cmp dword [D_MOVE], 0
-  jne pt_storm
+  je pt_plain
+  mov edi, [esi+16]
+  cmp dword [edi+48], 0
+  je pt_storm
 end if
+pt_plain:
   mov eax, [esi+8]
   imul eax, [D_DT]
   imul dword [D_SPEED]
@@ -535,13 +542,13 @@ pt_wrap:
   mov eax, [esi]
   sar eax, 16
   cmp eax, -16
-  jge pt_xleft
+  jge @f
   mov eax, [D_W]
   add eax, 32
   shl eax, 16
   add [esi], eax
   jmp pt_xok
-pt_xleft:
+@@:
   mov ecx, [D_W]
   add ecx, 16
   cmp eax, ecx
@@ -555,13 +562,13 @@ pt_xok:
   mov eax, [esi+4]
   sar eax, 16
   cmp eax, -64
-  jge pt_ybelow
+  jge @f
   mov eax, [D_H]
   add eax, 128
   shl eax, 16
   add [esi+4], eax
   jmp pt_show
-pt_ybelow:
+@@:
   ; below row height + 64 (fallen out, or the view moved up): a new particle the same distance
   ; below the top
   mov ecx, [D_H]
@@ -631,12 +638,12 @@ pt_storm:
   ; fall x (1 - lift x upward strength)
   mov ebx, 0x10000
   cmp ebp, -16
-  jl pt_sfall
+  jl @f
   mov eax, [D_LIFT]
   imul ecx
   shrd eax, edx, 16
   sub ebx, eax
-pt_sfall:
+@@:
   mov eax, [esi+8]
   imul eax, [D_DT]
   imul dword [D_SPEED]
@@ -680,6 +687,33 @@ sh_col:
   shr eax, 10
   jz sh_ret
   mov [D_A], eax
+  ; depth: lower on the screen (nearer) fewer of the layer's particles show, all at the top (far
+  ; off); the low half of its phase ranks the particle, and it fades over the last 1/16 of it
+  mov ecx, [edi+44]
+  test ecx, ecx
+  jz sh_near
+  mov eax, [esi+4]
+  sar eax, 16
+  test eax, eax
+  jle sh_near
+  cmp eax, [D_H]
+  jle sh_dy
+  mov eax, [D_H]
+sh_dy:
+  mul ecx
+  div dword [D_H]
+  mov ecx, 0x10000
+  sub ecx, eax
+  movzx eax, word [esi+12]
+  sub ecx, eax
+  jle sh_ret
+  cmp ecx, 4096
+  jae sh_near
+  imul ecx, [D_A]
+  shr ecx, 12
+  jz sh_ret
+  mov [D_A], ecx
+sh_near:
   ; width now: particle width x state size x width factor, plus the added step (16.16 cells),
   ; in quarter cells
   mov eax, [esi+20]
@@ -1340,6 +1374,9 @@ sc_weather:
   mov [D_W], eax
   mov eax, [D_PH]
   mov [D_H], eax
+if HAZE_ON > 0
+  call DRAW_HAZE
+end if
   rdtsc
   mov [D_TS], eax
   mov [D_TS+4], edx
@@ -2746,6 +2783,59 @@ fl_row:
   dec dword [D_SROWS]
   jnz fl_row
 fl_ret:
+  ret
+]]
+
+-- Haze: faint fog over the top HAZE_H (16.16) of the map area, strongest at the top row and
+-- fading to nothing (squared), in the particles' colour; +HAZE its strength (0..1024, from lua)
+T.haze = [[
+  mov eax, [D_HAZE]
+  test eax, eax
+  jz hz_ret
+  mov eax, [D_PH]
+  imul eax, HAZE_H
+  shr eax, 16
+  test eax, eax
+  jz hz_ret
+  mov [D_HZN], eax
+  mov dword [D_HZY], 0
+  mov eax, HZXK
+  cmp dword [COLORMODE], 0x565
+  je hz_col
+  add eax, 0x100
+hz_col:
+  mov [D_XK], eax
+  mov eax, [D_PW]
+  mov ecx, eax
+  and ecx, 7
+  mov [D_BY], ecx
+  sub eax, ecx
+  mov [D_BCOLS], eax
+  mov edi, [D_BASE]
+hz_row:
+  ; strength x ((rows - row) / rows)^2
+  mov eax, [D_HZN]
+  sub eax, [D_HZY]
+  jle hz_ret
+  shl eax, 16
+  xor edx, edx
+  div dword [D_HZN]
+  mul eax
+  shrd eax, edx, 16
+  imul eax, [D_HAZE]
+  shr eax, 16
+  jz hz_ret
+  movd xmm7, eax
+  pshuflw xmm7, xmm7, 0
+  punpcklqdq xmm7, xmm7
+  push edi
+  mov esi, FULLBUF
+  call ROW
+  pop edi
+  add edi, PITCH
+  inc dword [D_HZY]
+  jmp hz_row
+hz_ret:
   ret
 ]]
 

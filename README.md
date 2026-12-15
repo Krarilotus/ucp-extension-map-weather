@@ -104,7 +104,10 @@ Without a plugin weather it patches nothing.
   fire and its puffs, as tall as they rise in their life) as thickly as a one-tile fire's,
   `rate` x 1.35 puffs a second at its size; a bigger fire's up to 30 % thicker, and a huge
   fire's at least 0.3 x the square root of its tiles times a one-tile fire's, so a single
-  burning building no longer takes nearly all the puffs. Only fires on or near the screen share the puffs
+  burning building no longer takes nearly all the puffs. A fire's smoke starts thin (15 % of its full thickness) and
+  thickens over its first minute of game time, so a short fire stays see-through. Only flames with
+  fuel smoke: a building or a pitch ditch on their tile or next to it; flames left once the
+  building is gone die down without new smoke. Only fires on or near the screen share the puffs
   (`max`); one that scrolls into view gets its column at once. A fire wider than about 10
   tiles smokes from each 8 x 8 tile patch on its own, with the whole fire's big, tall puffs. The smoke stays see-through: from how
   deep a fire's puffs overlap, each puff is made as opaque as makes the column 1.3 x `alpha` thick (15 %
@@ -193,8 +196,12 @@ value between the two; a single number works too.
         optIn = false,             -- optional: true = only in states whose `layers` name it
         share = 60,                -- how often a particle is in this layer (relative)
         size = { 1, 1.5 },         -- width in pixels (1..16), a random one per particle
-        stretch = 1,               -- height = width x stretch (1..8)
+        stretch = 1,               -- height = width x stretch (1..16)
         slant = 0,                 -- optional: how far a streak leans with the wind (0..2)
+        steady = false,            -- optional: true = storm turbulence and lift leave it alone, so
+                                   -- it falls in straight lines (rain)
+        depth = 0,                 -- optional: share of its particles hidden at the bottom of the
+                                   -- screen, none at the top, so it looks denser far off (0..0.9)
         soft = 0,                  -- 0 = hard edge, 1 = fades from the middle (0..1)
         alpha = 0.7,               -- opacity (0..1)
         color = { 210, 180, 130 }, -- optional: this layer's own colour (else the particles' color)
@@ -222,6 +229,8 @@ value between the two; a single number works too.
       lightning = { 10, 30 },      -- optional: seconds between lightning flashes (1..3600)
       lens = 0.5,                  -- optional: strength of the lens drops (0..1, 0 by default)
       heat = 0.5,                  -- optional: strength of the heat shimmer (0..1, 0 by default)
+      haze = 0.15,                 -- optional: faint fog in the particles' colour over the top of
+                                   -- the screen, fading out 45 % down (0..1, 0 by default)
       trees = 1,                   -- optional: how hard trees and flags sway (0..1, 0 = the game's own)
       layers = { hail = 1, rain = 0.3 },  -- optional: each named layer's weight (0..1)
       shade = 0.5,                 -- optional: sheets with `dark` take that much of it (0..1)

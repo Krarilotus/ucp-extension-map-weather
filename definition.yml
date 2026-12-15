@@ -1,7 +1,7 @@
 name: map-weather
 display-name: Map Weather
 type: module
-version: 1.0.2
+version: 1.0.7
 author: Krarilotus
 dependencies:
   framework: '>=3.0.8'
