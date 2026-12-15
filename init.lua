@@ -436,6 +436,7 @@ local function readSpec(spec)
         optIn = l.optIn == true,
         color = l.color ~= nil and color3(tab(l, "color", path .. ".color", true), path .. ".color") or nil,
       }
+      if out.layers[#out.layers].slant > 0 then out.slant = true end
     end
   end
 
@@ -529,6 +530,10 @@ local function readSpec(spec)
       end
       out.states[#out.states + 1] = st
       out.byName[st.name] = st
+      -- the layers' shares change only when the states' layer weights differ
+      for k, v in ipairs(st.layer) do
+        if v ~= out.states[1].layer[k] then out.layerMix = true end
+      end
       if st.gust > 0 or st.turbulence > 0 or st.lift > 0 then out.storm = true end
     end
   end
@@ -810,6 +815,10 @@ local function saveWeather()
   put("fadeLeft", math.max(0, S.fadeStart + S.fadeTime - t))
   put("bias", S.bias)
   if S.biasEnd then put("biasLeft", S.biasEnd - t) end
+  for sig, h in pairs(S.held) do
+    put("held." .. sig, h.level)
+    if h.ends then put("heldLeft." .. sig, h.ends - t) end
+  end
   for st, at in pairs(S.entered) do put("ago." .. st.name, t - at) end
   if S.flashNext then put("flashLeft", S.flashNext - t) end
   put("windFrom", S.windFrom)
@@ -837,6 +846,12 @@ restoreWeather = function(text, t)
   local calm = byName[v.calm]
   if not calm then return end
   local function num(k, d) return tonumber(v[k]) or d end
+  S.bias = num("bias", 1)
+  S.biasEnd = v.biasLeft and t + num("biasLeft", 0) or nil
+  for sig, h in pairs(S.held) do
+    h.level = num("held." .. sig, 0)
+    h.ends = v["heldLeft." .. sig] and t + num("heldLeft." .. sig, 0) or nil
+  end
   S.calm = calm
   S.calmFactor = dwellFactor(calm)
   S.calmEnd = t + num("calmLeft", 0)
@@ -849,8 +864,6 @@ restoreWeather = function(text, t)
   end
   S.from = from
   S.fadeStart, S.fadeTime = t, num("fadeLeft", 0)
-  S.bias = num("bias", 1)
-  S.biasEnd = v.biasLeft and t + num("biasLeft", 0) or nil
   S.entered = {}
   for name, st in pairs(byName) do
     if v["ago." .. name] then S.entered[st] = t - num("ago." .. name, 0) end
@@ -1001,6 +1014,8 @@ local function step()
   S.real = (S.real or 0) + gap
   local t = (S.time or 0) + gap * mix
   S.time = t
+  -- the smoke's time stops while the game is paused, as the game's smoke does
+  S.smokeTime = (S.smokeTime or 0) + (paused and 0 or gap * mix)
   local loaded, ticks = u32(A.gamemode + LOADED), u32(A.gamemode + TICKS)
   if loaded ~= S.loaded or ticks < S.ticks then
     S.loaded = loaded
@@ -1075,7 +1090,7 @@ local function step()
       w32(D + OFF.GSPD, paused and 0 or fix(gameRate()))
       if W.heat then w32(D + OFF.HEAT, 0) end
       if A.fires then
-        local ok, err = pcall(stepSmoke, t)
+        local ok, err = pcall(stepSmoke, S.smokeTime)
         if not ok then
           A.fires = nil
           log(ERROR, "Map Weather: the smoke stays off: " .. tostring(err))
@@ -1131,7 +1146,8 @@ local function step()
   if bias ~= S.bias or held then
     S.bias = bias
     local f = dwellFactor(S.calm)
-    S.calmEnd = t + (S.calmEnd - t) * f / S.calmFactor
+    -- a zero factor ended the dwell at once
+    S.calmEnd = S.calmFactor > 0 and t + (S.calmEnd - t) * f / S.calmFactor or t
     S.calmFactor = f
   end
 
@@ -1216,14 +1232,14 @@ local function step()
   -- px per 1/60 s to px per ms
   w32(D + OFF.WIND, fix(wind * 0.06))
   w32(D + OFF.WINDY, fix(windY * 0.6 * 0.06))
-  slantLayers(wind, c.speed)
+  if W.slant then slantLayers(wind, c.speed) end
   if W.lens then stepDrops(S.real, c.lens) end
   if W.heat then w32(D + OFF.HEAT, math.floor((c.heat or 0) * 1024 + 0.5)) end
   stepLayers(c)
   if A.wind then stepTrees(c.trees) end
   if A.sound then stepSounds(c) end
   if A.fires then
-    local ok, err = pcall(stepSmoke, t)
+    local ok, err = pcall(stepSmoke, S.smokeTime)
     if not ok then
       A.fires = nil
       log(ERROR, "Map Weather: the smoke stays off: " .. tostring(err))
@@ -1934,14 +1950,16 @@ end
 
 -- Each layer's share of new particles and its opacity follow the state's layer weights, so a
 -- state can turn rain into hail: old particles fade with their layer, new ones take the new mix.
+-- Without differing layer weights they are set once.
 local layerKey = {}
 stepLayers = function(c)
+  if not W.layerMix and layerKey[1] then return end
   local total, weights = 0, {}
   for i, l in ipairs(W.layers) do
     weights[i] = c["l" .. i] or 1
     total = total + l.share * weights[i]
   end
-  local cum, key = 0, {}
+  local cum = 0
   for i, l in ipairs(W.layers) do
     local L = D + OFF.LAYERS + (i - 1) * templates.LAYER_SIZE
     cum = cum + l.share * weights[i]
@@ -2704,6 +2722,8 @@ end
 stepThunder = function(t)
   if not (S.thunderAt and t >= S.thunderAt) then return end
   S.thunderAt = nil
+  -- no clap while the game is paused
+  if isPaused() then return end
   local d, snd = THUNDER, A.sound
   if not (d and snd) or u32(snd.manager + 8) == 0 then return end
   local driver = u32(snd.manager + 4)
@@ -3341,14 +3361,10 @@ local function install()
     return registers
   end)
   local map = W.draw == "map"
-  local slant = false
-  for _, l in ipairs(W.layers) do
-    if l.slant > 0 then slant = true end
-  end
   local values = {
     MAPDRAW = map and 1 or 0, DITHER = W.blend == "dither" and 1 or 0, FLY = map and 0 or 1,
     FREEZE = W.pause == "wait" and 1 or 0, WINDY = W.windTurn == "round" and 1 or 0,
-    LCOLOR = lcolor and 1 or 0, SLANT = slant and 1 or 0,
+    LCOLOR = lcolor and 1 or 0, SLANT = W.slant and 1 or 0,
     GAMEMODE = A.gamemode, TIMEGET = V.timeGetTime, RESX = V.resX, RESY = V.resY,
     HUDFLAG = V.menuBar, SURFPTR = V.surface, CAMX = V.camX, CAMY = V.camY,
     VIEWX = V.viewX, VIEWY = V.viewY, ZOOMOUT = V.zoomedOut,
