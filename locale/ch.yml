@@ -1,5 +1,5 @@
 tags.graphics: 图形
-lens_drops: 'Water drops on the lens (experimental)'
-lens_drops_tooltip: 'Rain leaves drops that run down the screen, as on a camera lens. Experimental.'
+lens_drops: '镜头水滴（实验性）'
+lens_drops_tooltip: '下雨时屏幕上会留下滑落的水滴，如同落在相机镜头上。实验性功能。'
 qol: 便利性改进
 cat_display_camera: 显示与镜头
