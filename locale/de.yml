@@ -1,3 +1,5 @@
 tags.graphics: Grafik
 lens_drops: 'Wassertropfen auf der Linse (experimentell)'
 lens_drops_tooltip: 'Regen hinterlässt Tropfen, die über den Bildschirm laufen, wie auf einer Kameralinse. Experimentell.'
+qol: Komfort
+cat_display_camera: Anzeige und Kamera

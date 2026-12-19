@@ -114,7 +114,7 @@ Without a plugin weather it patches nothing.
   fire and its puffs, as tall as they rise in their life) as thickly as a one-tile fire's,
   `rate` x 1.35 puffs a second at its size; a bigger fire's up to 30 % thicker, and a huge
   fire's at least 0.3 x the square root of its tiles times a one-tile fire's, so a single
-  burning building does not takes nearly all the puffs. A fire's smoke starts thin (15 % of its full thickness) and
+  burning building does not take nearly all the puffs. A fire's smoke starts thin (15 % of its full thickness) and
   thickens over its first minute of game time, so a short fire stays see-through. Only flames with
   fuel smoke: a building or a pitch ditch on their tile or next to it; flames left once the
   building is gone die down without new smoke. Only fires on or near the screen share the puffs
