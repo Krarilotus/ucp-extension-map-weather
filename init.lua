@@ -11,7 +11,7 @@
 --     "screen"` they are a Map Render screen layer instead: drawn on the screen after a zoom
 --     module resampled the picture, and a zoom change flies them away from or toward its point.
 --     Sheets, lightning, lens drops, smoke and heat are always a screen layer. Only the map
---     editor's test panel takes input.
+--     editor's test panel and a match's night button take input.
 --   * The particles move at (game speed / 50) ^ 0.43 times real time, 0.3 to 3: normal at 50,
 --     half at 10, double at 250. The weather state steps in lua every 100 ms; its dwell, fade
 --     and linger times are real time (`timing = "real"`) or weather time (`timing = "game"`: real
@@ -42,6 +42,40 @@ local templates = require("templates")
 local M = {}
 
 local AOB = {
+  -- a loop over the units: the units' state (UnitsState, +6; +0 the slots in use, the units from
+  -- +0x614, 0x490 bytes each)
+  units = "90 04 00 00 3B 15 ? ? ? ? 7C B9",
+  -- a loop to the last unit slot: how many units there can be (+2; 2500, 10000 in Extreme)
+  unitMax = "81 FF ? ? ? ? 7C DF 3B 3B 7C 05 8D 47 01 89",
+  -- the game's TGX picture routine (its start, +0x27 the zoomed-out view's flag; patched at +0x1A,
+  -- past what Map PNG looks for), and a read of the buildings' type (+3: the array + 0xD2)
+  blit = "55 8B EC 83 EC 28 53 56 57 89 4D E0 C7 45 F8 ? ? ? ? C7 45 EC ? ? ? ? 83 7D 14 00 7F 05 E9 ? ? ? ? 83 3D ? ? ? ? 00",
+  bldArray = "0F BF 89 ? ? ? ? 83 F9 3D 74 08 83 C1 B6",
+  -- renderMap: the flattened view when both flags are set (+2, +10)
+  -- the tiles' live heights, walls on them included (+9; +2 the base heights, renderMap's)
+  -- the building on each tile (+4, a word a tile)
+  bidmap = "0F BF 0C 75 ? ? ? ? 39 4C 24 3C 74 6B",
+  -- renderMap's call of the picture routine for a tile's piece (its return address: +5)
+  tilecall = "E8 ? ? ? ? 8B 44 24 48 85 C0 74",
+  -- renderMap's calls of renderGmOverlayBuilding (+0xE) and renderGmOverlayBuilding2 (+0x18), and
+  -- another one of the second (+0x23)
+  entityPicture = "8B 54 24 14 85 D2 7D 1B 83 CB FF 2B DA 53 50 51 57 55 56 51 B9 ? ? ? ? E8",
+  -- renderUnits: a unit's picture (its number at [esp+0x18], ebp, edi its place, [esp+0x10] and
+  -- [esp+0x14] its size), its start and past it
+  unitPre = "8B 4C 24 18 85 C9 0F 84",
+  unitLoop = "83 7C 24 14 00 0F 8E ? ? ? ? 8D 49 00 8B 74 24 14 69 F6 90 04 00 00",
+  unitPost = "83 7C 24 18 00 0F 8E ? ? ? ? 66 83 BE ? ? ? ? 00",
+  overlayCalls = "A8 08 8B 44 24 10 50 51 52 8B CB 56 74 0A E8 ? ? ? ? E9 ? ? ? ? E8",
+  overlayCall2 = "24 0C 3C 04 75 22 8B 15 ? ? ? ? A1 ? ? ? ? 51 8B 0D ? ? ? ? 03 D0 52 8B 54 24 28 51 52 8B CB E8",
+  -- renderMap's calls for a tile's top (+0; +10 its row, +16 its lift, +22 its column, +28 the rows
+  -- added) and for its sides (+0x40, +0xD3, +0xE7, +0xEE; +25 which columns); the sides' rows (+22)
+  walltop = "85 F6 74 2E A1 ? ? ? ? 2B 05 ? ? ? ? 8B 0D ? ? ? ? 03 05",
+  wallside = "0F BF 34 6D ? ? ? ? A1 ? ? ? ? 8B D6 83 E2 03 A9 00 01 00 00 89 15",
+  wallrows = "0F B6 85 ? ? ? ? 0F B6 8D ? ? ? ? 8B 14 8D ? ? ? ? A3",
+  -- renderMap draws a tree or bush: the first picture of each .gm1 (+0x18), the call (+0xA4)
+  treecall = "69 F6 9C 00 00 00 0F BF 86 ? ? ? ? 85 C0 ? ? ? ? ? ? 8B 0C 85 ? ? ? ?",
+  liveh = "8A 8B ? ? ? ? 0F B6 83 ? ? ? ? 0F B6 D1",
+  flat = "39 3D ? ? ? ? 74 10 39 3D ? ? ? ? 74 08 C7 44 24 24 01 00 00 00",
   -- the entity slot search: the most entities (+12: 3000, 6000 in Extreme)
   entityMax = "53 55 8B D9 56 8B 73 08 33 ED 81 FE ? ? ? ? 7D 2F 8B C6 69 C0 E8 00 00 00 8D 44 18 3C "
     .. "8B FF 66 39 28 74 1C 81 FE ? ? ? ? 0F 8D BF 00 00 00",
@@ -57,6 +91,8 @@ local AOB = {
   -- the tick period in ms; the 6-byte `mov [..], edi` at +16 is hooked
   tick = "8B 15 ? ? ? ? 8B 3D ? ? ? ? 2B D1 03 FA 89 3D ? ? ? ? 79 1D 8B C1 F7 D8",
   -- the game loop's pause check: the pause flag (+2)
+  -- the screen shown (+2; a match: 0xE building, 0x10 a building's or unit's panel)
+  matchScreen = "83 3D ? ? ? ? 10 74 03 33 C0 C3 A1 ? ? ? ? 83 F8 04",
   -- a modal dialog check: the open dialog's id (+2, -1 for none; 5 the pause menu)
   modal = "83 3D ? ? ? ? FF 0F 85 ? ? ? ? 83 3D ? ? ? ? 00 C7 05 ? ? ? ? 00 00 00 00 0F 85 ? ? ? ? "
     .. "A1 ? ? ? ? 3B 05 ? ? ? ? 0F 85 ? ? ? ?",
@@ -71,6 +107,10 @@ local AOB = {
   -- and the local player (+45)
   attacks = "56 8B 74 24 08 56 B9 ? ? ? ? E8 ? ? ? ? 85 C0 74 58 8B C6 69 C0 F4 39 00 00 8B 88 ? ? ? ? 53 "
     .. "8B 1C B5 ? ? ? ? 57 8B 3D ? ? ? ? 33 D2 83 E9 01 3B 1C BD ? ? ? ? 75 05 BA 17 00 00 00 39 B8 ? ? ? ?",
+  -- drawMinimap, the end of the map picture's copy: the surface's bytes per row (+8, its address 4
+  -- before) and, after it, the test of Alt + R (+44, 7 bytes, hooked; its flag at +46)
+  minimap = "81 C6 90 01 00 00 03 3D ? ? ? ? 4A 75 ? 83 7D 2C 00 74 17 A1 ? ? ? ? 3D A0 00 00 00 74 ? "
+    .. "3D C8 00 00 00 75 ? 83 6D 08 02 80 3D ? ? ? ? 00 0F 85",
   -- renderMinimapTileColors: the tiles' logic layer (+3)
   layers = "8B 14 8D ? ? ? ? F6 C2 30 0F BE 99 ? ? ? ? 0F BF 04 4D ? ? ? ? 0F B6 B1 ? ? ? ? "
     .. "0F B6 89 ? ? ? ? 74",
@@ -109,6 +149,8 @@ local AOB = {
     .. "EB 16 83 F8 04 75 07 BF 28 74 02 00",
   -- updateWind: every 32 wind steps the next of 40 strengths (0 still, 1 sway, 2 strong) from a
   -- table (+0x43) that trees and flags take their sway from
+  -- renderGM(gm, picture, x, y): flags are animation pictures it hands on (+0x5C its type test)
+  renderGM = "8B 54 24 08 56 8B 74 24 08 8B 04 B5 ? ? ? ? 69 F6 58 14 00 00",
   wind = "83 81 ? ? ? ? 01 8B 81 ? ? ? ? 83 F8 02 7C ? 57 33 FF 83 81 ? ? ? ? FF 89 B9 ? ? ? ? "
     .. "89 B9 ? ? ? ? 89 B9 ? ? ? ? 79 ? 8B 91 ? ? ? ? C7 81 ? ? ? ? 20 00 00 00 8B 04 95",
 }
@@ -228,7 +270,7 @@ local function readSpec(spec)
   known({ particles = true, states = true, start = true, pressure = true, windChange = true, windEase = true,
     motionStart = true, variation = true, sheets = true, lightning = true, lens = true,
     sounds = true, smoke = true, heat = true, draw = true, blend = true, timing = true, pause = true,
-    windTurn = true, newGame = true })(spec, "weather")
+    windTurn = true, newGame = true, night = true })(spec, "weather")
   out.draw = choice(spec, "draw", { "map", "screen" }, "draw")
   out.blend = choice(spec, "blend", { "plain", "dither" }, "blend")
   out.timing = choice(spec, "timing", { "real", "game" }, "timing")
@@ -307,11 +349,12 @@ local function readSpec(spec)
   end
   -- sounds: looped WAV files, `far` share of their volume zoomed out, `near` zoomed in
   out.sounds, out.soundByName = {}, {}
-  local knownSound = known({ name = true, file = true, volume = true, zoom = true, far = true, near = true })
+  local knownSound = known({ name = true, file = true, volume = true, zoom = true, far = true, near = true,
+    time = true, terrain = true })
   for i, so in ipairs(tab(spec, "sounds", "sounds", true) or {}) do
     local path = "sounds[" .. i .. "]"
-    if i > 4 then
-      warn(path .. ": at most 4 sounds")
+    if i > 8 then
+      warn(path .. ": at most 8 sounds")
       break
     end
     if type(so) ~= "table" then
@@ -331,11 +374,55 @@ local function readSpec(spec)
       local o = { name = so.name, files = files, index = #out.sounds + 1,
         volume = num(so, "volume", 0, 1, 0.6, path .. ".volume"),
         far = num(so, "far", 0, 1, 0.3, path .. ".far"),
-        near = num(so, "near", 0, 1, 1, path .. ".near") }
+        near = num(so, "near", 0, 1, 1, path .. ".near"),
+        time = choice(so, "time", { "any", "day", "night" }, path .. ".time"),
+        terrain = choice(so, "terrain", { "any", "marsh" }, path .. ".terrain") }
       o.zoomLo, o.zoomHi = range(so, "zoom", 0.1, 8, 1, path .. ".zoom")
       out.sounds[#out.sounds + 1] = o
       out.soundByName[o.name] = o
     end
+  end
+  -- night (the experimental setting): the dark and the light tint (multipliers per channel, 0..2)
+  -- and the lights' radii (world pixels) and strengths (0..1)
+  local night = tab(spec, "night", "night", true) or {}
+  known({ dark = true, light = true, torch = true, slave = true, engine = true, burning = true, fire = true, brazier = true, arrow = true,
+    desaturate = true, rim = true, models = true, sprites = true })(night, "night")
+  local function tint(t, path, def)
+    if t == nil then return def end
+    if type(t) ~= "table" then typeError(path, "a list of 3 numbers") return def end
+    local o = {}
+    for k = 1, 3 do o[k] = num(t, k, 0, 2, def[k], path .. "[" .. k .. "]") end
+    return o
+  end
+  local function light(t, path, r, a)
+    if t == nil then return { radius = r, strength = a } end
+    if type(t) ~= "table" then typeError(path, "a table") return { radius = r, strength = a } end
+    known({ radius = true, strength = true })(t, path)
+    return { radius = num(t, "radius", 8, 400, r, path .. ".radius"),
+      strength = num(t, "strength", 0, 1, a, path .. ".strength") }
+  end
+  out.night = {
+    dark = tint(night.dark, "night.dark", { 0.45, 0.5, 0.66 }),
+    light = tint(night.light, "night.light", { 1.2, 0.86, 0.5 }),
+    torch = light(night.torch, "night.torch", 96, 0.62),
+    slave = light(night.slave, "night.slave", 130, 0.78),
+    engine = light(night.engine, "night.engine", 120, 0.66),
+    burning = light(night.burning, "night.burning", 190, 1),
+    fire = light(night.fire, "night.fire", 210, 0.95),
+    brazier = light(night.brazier, "night.brazier", 150, 0.6),
+    arrow = light(night.arrow, "night.arrow", 42, 0.9),
+    desaturate = num(night, "desaturate", 0, 1, 0.55, "night.desaturate"),
+    rim = num(night, "rim", 0, 1, 0.45, "night.rim"),
+    models = {}, sprites = {},
+  }
+  -- files of buildings lit from a height map (see "Buildings with a height map" in the README)
+  for k, f in ipairs(type(night.models) == "table" and night.models or { night.models }) do
+    if type(f) == "string" then out.night.models[#out.night.models + 1] = f
+    else typeError("night.models[" .. k .. "]", "a path") end
+  end
+  for k, f in ipairs(type(night.sprites) == "table" and night.sprites or { night.sprites }) do
+    if type(f) == "string" then out.night.sprites[#out.night.sprites + 1] = f
+    else typeError("night.sprites[" .. k .. "]", "a path") end
   end
   local smoke = tab(spec, "smoke", "smoke", true)
   if smoke then
@@ -626,7 +713,17 @@ end
 ---------------------------------------------------------------------------------------
 
 local W                 -- the weather (readSpec)
-local experimental = { lens = false }   -- the GUI settings, read before any plugin sets a weather
+local experimental = { lens = false, night = false, button = true }
+-- nights that come and go: from one night to the next (+every), how long the dark lasts (+length)
+-- and how long dusk and dawn take, at the day's end and start (+turn), in seconds at normal speed;
+-- +strength how dark it gets (0..1). +button: the match's night button
+experimental.cycle, experimental.every, experimental.length, experimental.strength = true, 1200, 240, 1
+experimental.turn = 80
+-- how much darker the minimap is at night (0..0.6)
+experimental.mini = 0.3
+-- one in so many soldiers and workers carries a torch
+experimental.torches = 5
+local NIGHT = {}           -- night (experimental): its functions and state, set up below   -- the GUI settings, read before any plugin sets a weather
 local A = {}            -- game addresses
 local V                 -- the map picture's binding (Map Render)
 local D                 -- data block
@@ -819,6 +916,9 @@ local function saveWeather()
   for k, v in pairs(S.to) do put("to." .. k, v) end
   put("fadeLeft", math.max(0, S.fadeStart + S.fadeTime - t))
   put("bias", S.bias)
+  if NIGHT.clock then put("night", NIGHT.clock) end
+  -- (only what the player chose with the button: else the setting counts, as it is then)
+  if NIGHT.on ~= experimental.night then put("nightOn", NIGHT.on and 1 or 0) end
   if S.biasEnd then put("biasLeft", S.biasEnd - t) end
   for sig, h in pairs(S.held) do
     put("held." .. sig, h.level)
@@ -851,6 +951,8 @@ restoreWeather = function(text, t)
   local calm = byName[v.calm]
   if not calm then return end
   local function num(k, d) return tonumber(v[k]) or d end
+  NIGHT.clock = math.max(0, num("night", experimental.turn)) % experimental.every
+  if v.nightOn and experimental.button then NIGHT.on = v.nightOn == "1" end
   S.bias = num("bias", 1)
   S.biasEnd = v.biasLeft and t + num("biasLeft", 0) or nil
   for sig, h in pairs(S.held) do
@@ -918,10 +1020,14 @@ local function restart(t)
   S.waves, S.clock, S.waveLast = { 0, 0, 0 }, 0, 0
   enterCalm(W.start, t)
   show(W.start, t)
+  -- a game starts in the morning, with the night on or off as the setting says
+  NIGHT.clock, NIGHT.fought, NIGHT.held = experimental.turn, nil, nil
+  NIGHT.on, NIGHT.sw = experimental.night, nil
   if saved then
     local ok, err = pcall(restoreWeather, saved, t)
     if not ok then log(WARNING, "Map Weather: the saved weather could not be restored: " .. tostring(err)) end
   end
+  if NIGHT.ready then NIGHT.advance(0, 0) end
   S.now = {}
   w32(D + OFF.RESET, 1)
 end
@@ -1003,6 +1109,7 @@ local function step()
   local now = u32(D + OFF.NOW) / 1000
   local gap = S.last and now - S.last or 0
   if gap < 0 or gap > 5 then gap = 0 end
+  local real = gap
   -- paused: with `pause = "wait"` the weather waits
   local paused = isPaused()
   local wait = W.pause == "wait"
@@ -1019,6 +1126,7 @@ local function step()
   S.real = (S.real or 0) + gap
   local t = (S.time or 0) + gap * mix
   S.time = t
+  if NIGHT.ready then NIGHT.advance(paused and 0 or gap, real) end
   -- the smoke's time stops while the game is paused, as the game's smoke does
   S.smokeTime = (S.smokeTime or 0) + (paused and 0 or gap * mix)
   local loaded, ticks = u32(A.gamemode + LOADED), u32(A.gamemode + TICKS)
@@ -1048,7 +1156,7 @@ local function step()
   if inEditor and A.panelMouse then
     local ok, panel, why = pcall(function()
       return require("editor").new({ core = core, D = D, OFF = OFF, u32 = u32, w32 = w32,
-        s32 = s32, mouse = A.panelMouse, colorMode = V.colorMode, states = W.states })
+        s32 = s32, mouse = A.panelMouse, colorMode = V.colorMode, states = W.states, night = NIGHT.ready })
     end)
     A.panelMouse = nil
     if ok and panel then
@@ -1057,11 +1165,18 @@ local function step()
       log(WARNING, "Map Weather: no weather test panel in the map editor: " .. tostring(ok and why or panel))
     end
   end
+  if A.buttonShown and inEditor then
+    A.button.hide()
+    A.buttonShown = false
+  end
   if A.editor then
     if inEditor then
       local mode = A.edMode or "off"
-      local asked = A.editor.update(mode)
-      if asked ~= nil then
+      local asked = A.editor.update(mode, NIGHT.ed)
+      if asked == "night" then
+        NIGHT.ed = not NIGHT.ed
+        A.editor.update(mode, NIGHT.ed)
+      elseif asked ~= nil then
         if asked == mode then
           A.edMode = "off"
         else
@@ -1076,13 +1191,14 @@ local function step()
             S.fadeTime = math.min(S.fadeTime, 2)
           end
         end
-        A.editor.update(A.edMode)
+        A.editor.update(A.edMode, NIGHT.ed)
       end
     elseif A.edShown then
       A.editor.hide()
     end
     A.edShown = inEditor
   end
+  if A.buttonMouse and not inEditor then NIGHT.button() end
   if inEditor then
     if (A.edMode or "off") == "off" then
       w32(D + OFF.EDPLAY, 0)
@@ -1094,6 +1210,7 @@ local function step()
       w32(D + OFF.SPD, fix(f))
       w32(D + OFF.GSPD, paused and 0 or fix(gameRate()))
       if W.heat then w32(D + OFF.HEAT, 0) end
+      if NIGHT.ready then NIGHT.step() end
       if A.fires then
         local ok, err = pcall(stepSmoke, S.smokeTime)
         if not ok then
@@ -1203,11 +1320,13 @@ local function step()
   local w, h = V.mapArea()
   local count = 0
   if w > 0 and h > 0 then count = math.min(W.max, math.floor(w * h / W.per)) end
-  -- an enlarged world shows less of it: fewer, bigger particles
-  local zoom = u32(V.zoom) / 65536
-  if zoom < 1 then zoom = 1 end
+  -- bigger particles are fewer, so they cover as much of the screen at every zoom. Drawn on the map
+  -- they grow with it, on the screen hardly at all (T.view)
+  local size = u32(V.zoom) / 65536
+  if W.draw ~= "map" then size = 0.9 + size / 10 end
+  if size < 1 then size = 1 end
   -- layers with depth show fewer particles lower on the screen: more are spawned to keep the mean
-  local active = math.min(count, math.floor(c.density * vary * count * (W.depthBoost or 1) / (zoom * zoom) + 0.5))
+  local active = math.min(count, math.floor(c.density * vary * count * (W.depthBoost or 1) / (size * size) + 0.5))
   w32(D + OFF.AEND, PARTS + active * templates.PART_SIZE)
   w32(D + OFF.SPEED, fix(c.speed))
   w32(D + OFF.SIZE, fix(c.size))
@@ -1245,6 +1364,7 @@ local function step()
   stepLayers(c)
   if A.wind then stepTrees(c.trees) end
   if A.sound then stepSounds(c) end
+  if NIGHT.ready then NIGHT.step() end
   if A.fires then
     local ok, err = pcall(stepSmoke, S.smokeTime)
     if not ok then
@@ -1330,7 +1450,7 @@ local function maskShape(size, soft, stretch)
   local h = math.max(1, math.ceil(size * stretch))
   local rx, ry = size / 2, size * stretch / 2
   local cx, cy = w / 2, h / 2
-  local bytes = {}
+  local bytes, peak = {}, 0
   for y = 0, h - 1 do
     for x = 0, w - 1 do
       local sum = 0
@@ -1346,9 +1466,13 @@ local function maskShape(size, soft, stretch)
           end
         end
       end
-      bytes[#bytes + 1] = math.floor(32 * sum / 16 + 0.5)
+      bytes[#bytes + 1] = 32 * sum / 16
+      peak = math.max(peak, 32 * sum / 16)
     end
   end
+  -- a thin soft streak nowhere fills a pixel: made as strong as a wide one
+  local gain = (stretch >= templates.STREAK.from and peak > 0) and 32 / peak or 1
+  for i, v in ipairs(bytes) do bytes[i] = math.floor(v * gain + 0.5) end
   return w, h, bytes
 end
 
@@ -1613,6 +1737,7 @@ end
 
 -- logic layer flags of water: sea, river, ford, marsh, dug moat
 local WET = 0x60300001
+local MARSH = 0x20000000
 -- the second logic layer (a byte per tile) after the logic layer, its value for dunes ("driven
 -- sand") and how far round a tile its dune share is counted
 local LOGIC2, DUNE, DUNE_REACH = 0x4EE80, 0x40, 8
@@ -2692,9 +2817,406 @@ local function loadSound(so, file)
   return { image = image, size = #data, seconds = seconds or 5 }
 end
 
+-- How fast the day goes by: with the square root of the game speed (0.4 .. 2.5 x), so a night comes
+-- sooner in a fast game but never flickers past.
+function NIGHT.rate()
+  return math.max(0.4, math.min(2.5, math.sqrt(gameRate())))
+end
+
+-- How far the night has fallen (NIGHT.level, 0 day .. 1 night), `gap` real seconds on. The clock runs
+-- from the end of a night: dawn (+turn), daylight, dusk (+turn) up to the day's end, then the dark
+-- (+length). Dusk waits while an army is on its way to the local player and a minute longer, but never
+-- more than HOLD: in a match full of AI wars it would never come otherwise (nor by the battle music,
+-- which in a skirmish follows the fighting on the whole map). NIGHT.sw (0 .. 1): the night switched on or off,
+-- by the match's button or the editor's check box, eased over 1.5 seconds (`real`, paused or not).
+NIGHT.HOLD = 180
+function NIGHT.advance(gap, real)
+  local e = experimental
+  local inEditor = u32(A.gamemode) == 1
+  local on = NIGHT.on
+  if inEditor then on = NIGHT.ed end
+  local to, sw = on and 1 or 0, NIGHT.sw
+  if not sw then
+    sw = to
+  elseif sw < to then
+    sw = math.min(to, sw + real / 1.5)
+  else
+    sw = math.max(to, sw - real / 1.5)
+  end
+  NIGHT.sw = sw
+  if not e.cycle or inEditor then
+    NIGHT.level = 1
+    return
+  end
+  gap = gap * NIGHT.rate()
+  local day = e.every - e.length
+  local clock, dusk = NIGHT.clock or e.turn, day - e.turn
+  if clock <= dusk then
+    if A.players and attackCount() > 0 then
+      NIGHT.fought = 60
+    elseif NIGHT.fought then
+      NIGHT.fought = NIGHT.fought - gap
+      if NIGHT.fought <= 0 then NIGHT.fought = nil end
+    end
+  end
+  to = clock + gap
+  if clock <= dusk and to > dusk then
+    local held = (NIGHT.held or 0) + gap
+    if NIGHT.fought and held <= NIGHT.HOLD then
+      NIGHT.held, to = held, dusk
+    else
+      NIGHT.held, NIGHT.fought = nil, nil
+    end
+  end
+  if to >= e.every then to = to - e.every end
+  NIGHT.clock = to
+  NIGHT.level = to >= day and 1 or smooth(math.max(e.turn - to, to - dusk) / e.turn)
+end
+
+-- What the night button says under the mouse: on or off, and when the next change comes (in real
+-- minutes at the game's speed now).
+function NIGHT.words()
+  local e = experimental
+  if not NIGHT.on then return "Night off" end
+  if not e.cycle then return "Night on" end
+  local clock, day = NIGHT.clock or e.turn, e.every - e.length
+  local function minutes(seconds)
+    return string.format("%d min", math.max(1, math.ceil(seconds / NIGHT.rate() / 60)))
+  end
+  if clock >= day then return "Night on, dawn in " .. minutes(e.every - clock) end
+  if clock > day - e.turn then return "Night on, it gets dark" end
+  if NIGHT.fought and clock >= day - e.turn then return "Night on, dusk after the attack" end
+  return "Night on, dusk in " .. minutes(day - e.turn - clock)
+end
+
+-- The night button of a match (editor.lua), once a step: made on the first one, a click turns the
+-- night on or off for this match (a save keeps it, with Map Extensions).
+function NIGHT.button()
+  if not A.button then
+    local ok, button, why = pcall(function()
+      return require("editor").button({ core = core, D = D, OFF = OFF, u32 = u32, w32 = w32, s32 = s32,
+        mouse = A.buttonMouse, colorMode = V.colorMode })
+    end)
+    if not ok or not button then
+      A.buttonMouse = nil
+      log(WARNING, "Map Weather: no night button: " .. tostring(ok and why or button))
+      return
+    end
+    A.button = button
+  end
+  A.buttonShown = true
+  if A.button.update(NIGHT.on, NIGHT.words()) then
+    NIGHT.on = not NIGHT.on
+    A.button.update(NIGHT.on, NIGHT.words())
+  end
+end
+
+-- The tints and the greying for the night's level now: all a share `q` / 256 of the way from the
+-- picture as it is.
+function NIGHT.tint(q)
+  local n = W.night
+  NIGHT.q = q
+  local s = q / 256
+  w32(D + OFF.NLEV, q)
+  local function words(at, v)
+    v = v & 0xFFFF
+    for k = 0, 3 do w32(NIGHT.k + at + 4 * k, v | (v << 16)) end
+  end
+  words(256, math.floor(n.desaturate * 256 * s + 0.5))
+  -- rounding: to the nearest shade near daylight, down at full night
+  words(448, math.floor(128 * (1 - s) + 0.5))
+  -- how much of a warm light water throws back red
+  words(528, math.floor(32 * s + 0.5))
+  -- blue, green, red: light - dark (at most 255, so (light - dark) x 128 fits a word), dark
+  for ch, k in ipairs({ 3, 2, 1 }) do
+    local dk = math.floor((1 + (n.dark[k] - 1) * s) * 256 + 0.5)
+    local lt = math.floor((1 + (n.light[k] - 1) * s) * 256 + 0.5)
+    words(16 * ch, math.max(-255, math.min(255, lt - dk)))
+    words(16 * (ch + 3), dk)
+  end
+end
+
+-- The minimap's darkening for the night's level `q` (0..256): a mask, a factor (0..65535) and half a
+-- step of each colour, for the screen's pixel format. Blue goes down least.
+function NIGHT.mini(q)
+  local mode = u32(V.colorMode)
+  if q == NIGHT.miniQ and mode == NIGHT.miniMode then return end
+  NIGHT.miniQ, NIGHT.miniMode = q, mode
+  local at, dark = NIGHT.map, experimental.mini * q / 256
+  local function words(k, v)
+    for lane = 0, 3 do w32(at + 16 * k + 4 * lane, v | (v << 16)) end
+  end
+  local masks = mode == 0x565 and { 0xF800, 0x07E0, 0x001F } or { 0x7C00, 0x03E0, 0x001F }
+  local half = mode == 0x565 and { 0x0400, 0x0010, 0x0080 } or { 0x0200, 0x0010, 0x0080 }
+  for k, share in ipairs({ 1.15, 1, 0.6 }) do
+    words(k - 1, masks[k])
+    words(k + 2, math.floor(65535 * math.max(0, 1 - share * dark) + 0.5))
+    words(k + 5, half[k])
+  end
+  w32(at + 144, dark > 0 and 1 or 0)
+end
+
+-- Night (experimental): its constants each frame, and how much marsh lies round the view (for
+-- sounds with terrain = "marsh"; looked at once a second). NIGHT.ready once it is installed.
+function NIGHT.step()
+  local n = W.night
+  local O = ORIENT[A.orientation and u32(A.orientation) or 0] or ORIENT[0]
+  w32(D + OFF.NCX, O.x)
+  w32(D + OFF.NCY, O.y)
+  w32(D + OFF.NKXD, O.xd // 8)
+  w32(D + OFF.NKXS, O.xs // 8)
+  w32(D + OFF.NKYD, O.yd // 8)
+  w32(D + OFF.NKYS, O.ys // 8)
+  local q = math.floor((NIGHT.level or 1) * (NIGHT.sw or 0) * experimental.strength * 256 + 0.5)
+  w32(D + OFF.NON, q > 0 and 1 or 0)
+  if q > 0 and q ~= NIGHT.q then NIGHT.tint(q) end
+  if NIGHT.map then NIGHT.mini(q) end
+  if q > 0 and NIGHT.list then NIGHT.pictures() end
+  -- the shadow rays' steps (8 world px across the flat ground in 16 directions) in micro units x 256
+  local o = A.orientation and u32(A.orientation) or 0
+  if NIGHT.rayO ~= o then
+    NIGHT.rayO = o
+    local kxd, kxs, kyd, kys = O.xd / 8, O.xs / 8, O.yd / 8, O.ys / 8
+    local det = kxd * kys - kxs * kyd
+    -- an offset on the screen (world px) in the map's micro units, as the map is turned now
+    local function micro(wx, wy)
+      if det == 0 then return 0, 0 end
+      local d = (kys * wx - kxs * wy) / det
+      local sm = (kxd * wy - kyd * wx) / det
+      return (d + sm) / 2, (sm - d) / 2
+    end
+    -- the mapped buildings' own lights: their places from the building's middle (tiles)
+    for _, l in ipairs(NIGHT.own or {}) do
+      local mx, my = micro(16 * (l.a - l.b), 8 * (l.a + l.b))
+      w32(l.to, math.floor(mx + 0.5) & 0xFFFFFFFF)
+      w32(l.to + 4, math.floor(my + 0.5) & 0xFFFFFFFF)
+    end
+    for k = 0, 15 do
+      local a = k * math.pi / 8
+      local mx, my = micro(8 * math.cos(a), 4 * math.sin(a))
+      w32(D + OFF.NRAY + 8 * k, math.floor(mx * 256 + 0.5) & 0xFFFFFFFF)
+      w32(D + OFF.NRAY + 8 * k + 4, math.floor(my * 256 + 0.5) & 0xFFFFFFFF)
+    end
+  end
+  if NIGHT.set then return end
+  NIGHT.set = true
+  local function float(at, v) w32(at, string.unpack("<I4", string.pack("<f", v))) end
+  -- the walls' Lambert: 0.7071 x 256 / (1 + wrap) and 256 x wrap / (1 + wrap), wrap 0.12
+  -- (what stands upright faces a torch beside it better than the ground does: 1.4 x)
+  float(D + OFF.NLK, 1.4 * 0.7071 * 256 / 1.12)
+  float(D + OFF.NLWR, 256 * 0.12 / 1.12)
+  float(D + OFF.NLK2, math.sqrt(2))
+  w32(D + OFF.NRIM, math.floor(n.rim * 256 + 0.5))
+  local function light(r, s, l)
+    w32(D + r, math.floor(l.radius + 0.5))
+    w32(D + s, math.floor(l.strength * 256 + 0.5))
+  end
+  light(OFF.NRU, OFF.NSU, n.torch)
+  light(OFF.NRF, OFF.NSF, n.fire)
+  light(OFF.NRB, OFF.NSB, n.brazier)
+  light(OFF.NRG, OFF.NSA, n.arrow)
+  light(OFF.NRS, OFF.NSS2, n.slave)
+  light(OFF.NRE, OFF.NSE, n.engine)
+  light(OFF.NRX, OFF.NSXS, n.burning)
+  -- a burning arrow's light on the ground is gone 24 height units up
+  w32(D + OFF.NKA, 11)
+end
+
+-- The files of buildings with a height map (night.models), each copied to memory as it is; only the
+-- models' places in it are made addresses, and the models chained by building type. Returns how many.
+function NIGHT.models(values)
+  local function float(at, v) w32(at, string.unpack("<I4", string.pack("<f", v))) end
+  local function block(n) return (core.allocate(n + 16, true) + 15) & ~15 end
+  local SIZE, HEAD = templates.MODEL_SIZE, templates.MODEL_HEAD
+  local types, last, count, most = nil, {}, 0, 0
+  NIGHT.own = {}
+  for _, path in ipairs(W.night.models) do
+    local ok, err = pcall(function()
+      local f = io.open(path, "rb")
+      if not f then fail("cannot open it") end
+      local data = f:read("a")
+      f:close()
+      if data:sub(1, 4) ~= "MWDM" or #data < HEAD then fail("not a file of models") end
+      local version, n, size, rects = string.unpack("<I4I4I4I4", data, 5)
+      if version ~= 2 then fail("made for another version of this module") end
+      if size ~= #data or HEAD + n * SIZE > size then fail("cut short") end
+      types = types or core.allocate(4 * 512, true)
+      values.OVRECT = values.OVRECT or block(16 * 256)
+      local at = block(size)
+      core.writeString(at, data)
+      -- where the game's animations over each building can draw
+      for o = 0, 16 * 256 - 4, 4 do
+        local v = string.unpack("<I4", data, rects + o + 1)
+        if v ~= 0 then w32(values.OVRECT + o, v) end
+      end
+      for k = 0, n - 1 do
+        local r = HEAD + k * SIZE
+        local function field(o) return (string.unpack("<I4", data, r + o + 1)) end
+        local kind = field(0)
+        if kind < 1 or kind > 511 then fail("model " .. k + 1 .. " has no building") end
+        for _, o in ipairs(templates.MODEL_PLACES) do
+          local v = field(o)
+          if v > 0 then w32(at + r + o, at + v) end
+        end
+        for l = 0, field(48) - 1 do
+          local o = field(32) + 32 * l
+          local a, b = string.unpack("<ff", data, o + 25)
+          NIGHT.own[#NIGHT.own + 1] = { to = at + o, a = a, b = b }
+        end
+        w32(last[kind] and last[kind] + 40 or types + 4 * kind, at + r)
+        last[kind] = at + r
+        if field(16) & 128 ~= 0 and kind < 256 then
+          core.writeByte(values.MANT + kind, (kind >= 40 and kind <= 44) and 2 or 1)
+        end
+        most = math.max(most, field(20))
+        count = count + 1
+      end
+    end)
+    if not ok then log(ERROR, "Map Weather: no height maps from " .. path .. ": " .. tostring(err)) end
+  end
+  if count == 0 then return 0 end
+  local M = block(templates.DEPTH_SIZE)
+  for name, o in pairs(templates.DEPTH) do values["M_" .. name] = M + o end
+  local DO = templates.DEPTH
+  -- each building's memory, then its worker's
+  values.TYPEMOD, values.BREC = types, block(32 * 4000)
+  -- a byte a building: its picture with the roof closed is shown
+  values.BRF = block(2048)
+  values.OVMAX, values.OVBUF = 8192, block(16 * 8192)
+  values.INST_MAX, values.INSTS = templates.INST_MAX, block(32 * templates.INST_MAX)
+  values.LIGHT_MAX, values.LIGHTS = templates.LIGHT_MAX, block(32 * templates.LIGHT_MAX)
+  values.GLOW_MAX, values.GLIST = templates.GLOW_MAX, block(8 * templates.GLOW_MAX)
+  values.POOL, values.POOLMEM = templates.POOL, block(templates.POOL)
+  values.ACC, values.LITB = block(16 * most), block(4 * most)
+  values.IXM, values.IYM = core.allocate(4 * SURF_W, true), core.allocate(4 * SURF_ROWS, true)
+  values.DHOOK = core.allocate(16 * 2000, true)
+  -- light summed (in 256ths) -> its share of the full light (0..128), softly full
+  values.LITLUT = core.allocate(1024, true)
+  local lut = {}
+  for v = 0, 1023 do lut[v + 1] = math.floor(128 * (1 - math.exp(-2.6 * v / 256)) + 0.5) end
+  core.writeBytes(values.LITLUT, lut)
+  float(M + DO.KB, 1.5 / 255 / 65536)
+  float(M + DO.KS, 1 / 1280)
+  float(M + DO.K32, 1 / 32)
+  float(M + DO.K16, 1 / 16)
+  -- true lengths: a tile's side 22.63 px, a px of height 1.155
+  float(M + DO.KT, 22.627)
+  float(M + DO.KZ, 1.155)
+  for k, v in ipairs({ 1, 1.15, 0.85, 0.15, 0.02, 12, 0.125, 256, 1023, 0.1 }) do
+    for lane = 0, 3 do float(M + DO.C + 16 * (k - 1) + 4 * lane, v) end
+  end
+  return count
+end
+
+-- The files of small pictures with a height map (night.sprites; the first that can be read), copied to
+-- memory as it is; NIGHT.pictures finds the pictures. Returns how many.
+function NIGHT.sprites(values)
+  local got = 0
+  for _, path in ipairs(W.night.sprites) do
+    local ok, err = pcall(function()
+      if got > 0 then fail("only one such file is used") end
+      local f = io.open(path, "rb")
+      if not f then fail("cannot open it") end
+      local data = f:read("a")
+      f:close()
+      if data:sub(1, 4) ~= "MWSP" or #data < 32 then fail("not a file of small pictures") end
+      local version, n, size = string.unpack("<I4I4I4", data, 5)
+      if version ~= 1 then fail("made for another version of this module") end
+      if size ~= #data or 32 + 24 * n > size then fail("cut short") end
+      if n > 6000 then fail("too many pictures") end
+      values.SPRM = (core.allocate(size + 32, true) + 15) & ~15
+      core.writeString(values.SPRM, data)
+      values.SPRH = core.allocate(8 * 8192, true)
+      values.SPK = (core.allocate(208, true) + 15) & ~15
+      for k, v in pairs({ [0] = 1, [1] = 0xFC, [2] = 3, [3] = 4, [9] = 0xF8, [10] = 7, [11] = 4 }) do
+        core.setMemory(values.SPK + 16 * k, v, 16)
+      end
+      local list = {}
+      for k = 0, n - 1 do
+        local gm, i, flags = string.unpack("<I2I2I2", data, 33 + 24 * k)
+        list[k + 1] = { gm, i, flags & 1 ~= 0 and 0x200 or 0, values.SPRM + 32 + 24 * k }
+      end
+      NIGHT.list, NIGHT.hash = list, values.SPRH
+      got = n
+    end)
+    if not ok then log(ERROR, "Map Weather: no small pictures from " .. path .. ": " .. tostring(err)) end
+  end
+  return got
+end
+
+-- the small pictures by the address of their data, once the game has loaded its pictures (and again
+-- when it moved them)
+function NIGHT.pictures()
+  local list, P = NIGHT.list, A.pics
+  local base = u32(P.PICBASE)
+  if base == 0 then return end
+  local one = list[1]
+  local key = base + u32(P.PICOFF + 4 * (u32(A.firstpic + 4 * one[1]) + one[2]))
+  if NIGHT.key == key then return end
+  NIGHT.key = key
+  core.setMemory(NIGHT.hash, 0, 8 * 8192)
+  local used = {}
+  for _, r in ipairs(list) do
+    local first = u32(A.firstpic + 4 * r[1])
+    if first > 0 then
+      local at = (base + u32(P.PICOFF + 4 * (first + r[2])) + r[3]) & 0xFFFFFFFF
+      local h = (at * 0x9E3779B1 & 0xFFFFFFFF) >> 19
+      while used[h] and used[h] ~= at do h = (h + 1) & 8191 end
+      if not used[h] then
+        used[h] = at
+        w32(NIGHT.hash + 8 * h, at)
+        w32(NIGHT.hash + 8 * h + 4, r[4])
+      end
+    end
+  end
+end
+
+function NIGHT.marsh(now)
+  if NIGHT.marshAt and now - NIGHT.marshAt < 1 and now >= NIGHT.marshAt then return NIGHT.marshShare end
+  NIGHT.marshAt = now
+  NIGHT.marshShare = 0
+  if not A.logic or not A.orientation then return 0 end
+  local ze = u32(D + OFF.ZE)
+  if ze < 0x1000 then return 0 end
+  local O = ORIENT[u32(A.orientation)] or ORIENT[0]
+  local wx = s32(D + OFF.VWX) + u32(D + OFF.PW) / 2 * 65536 / ze - O.x
+  local wy = s32(D + OFF.VWY) + u32(D + OFF.PH) / 2 * 65536 / ze - O.y
+  local det = O.xd * O.ys - O.xs * O.yd
+  if det == 0 then return 0 end
+  local d = (wx * O.ys - O.xs * wy) / det
+  local sm = (O.xd * wy - O.yd * wx) / det
+  local cx, cy = math.floor((sm + d) / 2), math.floor((sm - d) / 2)
+  if not NIGHT.rows then
+    NIGHT.rows = {}
+    local t = 0
+    for y = 0, SIDE - 1 do
+      local n = y < SIDE // 2 and 2 * (y + 1) or 2 * (SIDE - y)
+      local x0 = y < SIDE // 2 and SIDE // 2 - 1 - y or y - SIDE // 2
+      NIGHT.rows[y] = { t, x0, n }
+      t = t + n
+    end
+  end
+  local hit, all = 0, 0
+  for y = cy - 16, cy + 16, 2 do
+    local row = NIGHT.rows[y]
+    if row then
+      for x = cx - 16, cx + 16, 2 do
+        local k = x - row[2]
+        if k >= 0 and k < row[3] then
+          all = all + 1
+          if u32(A.logic + 4 * (row[1] + k)) & MARSH ~= 0 then hit = hit + 1 end
+        end
+      end
+    end
+  end
+  -- a fifth of the ground round the view in marsh is enough for the full sound
+  if all > 0 then NIGHT.marshShare = math.min(1, 5 * hit / all) end
+  return NIGHT.marshShare
+end
+
 local function soundZoom(so)
   local z = u32(V.zoom) / 65536
-  if V.zoomedOut and u32(V.zoomedOut) ~= 0 and z >= 1 then z = z / 2 end
+  if V.zoomedOut and u32(V.zoomedOut) ~= 0 and z >= 1 and u32(V.scale) == 0x10000 then z = z / 2 end
   if so.zoomHi <= so.zoomLo then return z >= so.zoomHi and so.near or so.far end
   local k = smooth((z - so.zoomLo) / (so.zoomHi - so.zoomLo))
   return so.far + (so.near - so.far) * k
@@ -2729,7 +3251,12 @@ stepSounds = function(c)
   for k, so in ipairs(W.sounds) do
     local d = SOUNDS[k]
     if d then
-      local v = math.floor(c["a" .. k] * so.volume * soundZoom(so) * master * 127 + 0.5)
+      local v = c["a" .. k] * so.volume * soundZoom(so) * master * 127
+      -- day sounds go quiet at night, night sounds only play then; marsh sounds near marsh
+      local isNight = (NIGHT.level or 1) * (NIGHT.sw or 0)
+      if so.time == "day" then v = v * (1 - isNight) elseif so.time == "night" then v = v * isNight end
+      if so.terrain == "marsh" and v > 0 then v = v * NIGHT.marsh(now) end
+      v = math.floor(v + 0.5)
       local multi = #d.clips > 1
       for slot = 1, multi and 2 or 1 do
         local h = d.handles[slot]
@@ -3382,6 +3909,7 @@ local function install()
 
   -- memory
   D = core.allocate(templates.DATA_SIZE, true)
+  core.writeInteger(D + templates.OFF.EPK, 0x02000200)   -- the mark of what is drawn on a building with a height map
   PARTS = core.allocate(W.max * templates.PART_SIZE, true)
   local sine = core.allocate(256 * 4, true)
   for k = 0, 255 do w32(sine + 4 * k, fix(math.sin(2 * math.pi * k / 256))) end
@@ -3409,7 +3937,7 @@ local function install()
   end
   local total = 0
   for _, l in ipairs(W.layers) do total = total + l.share end
-  local cum = 0
+  local cum, cover = 0, 0
   for i, l in ipairs(W.layers) do
     local L = D + OFF.LAYERS + (i - 1) * templates.LAYER_SIZE
     cum = cum + l.share
@@ -3420,9 +3948,12 @@ local function install()
     w32(L + 12, math.floor(l.sway + 0.5))
     w32(L + 16, math.floor(65536 / (l.swayTime * 1000) + 0.5))
     w32(L + 20, fix(l.wind))
-    w32(L + 24, math.floor(l.alpha * 1024 + 0.5))
-    w32(L + 32, fix(l.sizeLo))
-    w32(L + 36, fix(l.sizeHi - l.sizeLo))
+    local wide, strong = 1, 1
+    if l.stretch >= templates.STREAK.from and W.draw ~= "map" then wide, strong = templates.STREAK.size, templates.STREAK.alpha end
+    w32(L + 24, math.floor(math.min(1, l.alpha * strong) * 1024 + 0.5))
+    w32(L + 32, fix(l.sizeLo * wide))
+    w32(L + 36, fix((l.sizeHi - l.sizeLo) * wide))
+    cover = cover + (total > 0 and l.share / total or 1 / #W.layers) * wide * wide
     -- its colour's blend constants and spread (the particles' colour unless it has its own)
     local c = l.color or W.color
     w32(L + 40, l.color and blendConstants(l.color, full) or xk)
@@ -3435,7 +3966,8 @@ local function install()
   -- the mean share depth hides: more particles make up for it
   local hidden = 0
   for _, l in ipairs(W.layers) do hidden = hidden + (total > 0 and l.share / total or 0) * l.depth / 2 end
-  W.depthBoost = 1 / (1 - hidden)
+  -- (and wider streaks are fewer)
+  W.depthBoost = 1 / (1 - hidden) / cover
   -- haze: faint fog over the top of the screen in states that set it
   for _, st in ipairs(W.states) do if st.haze > 0 then W.haze = true end end
 
@@ -3474,7 +4006,7 @@ local function install()
     LAYER_SIZE = templates.LAYER_SIZE, MASK_MAX = templates.MASK_MAX, LIFE = templates.LIFE,
     CORE = corePixel, STORM = W.storm and 1 or 0, X565 = xk, X555 = xk + 0x100,
     NSHEETS = 0, LIGHTNING = W.flash and 1 or 0, DRAW_SHEETS = 0, DRAW_FLASH = 0,
-    SHEET_SIZE = templates.SHEET_SIZE, FLASH_STEPS = templates.FLASH_STEPS, ZEROROW = 0, FROW = 0,
+    SHEET_SIZE = templates.SHEET_SIZE, SHEET_BAND = templates.SHEET_BAND, FLASH_STEPS = templates.FLASH_STEPS, ZEROROW = 0, FROW = 0,
     FIELD_W = templates.FIELD_W, FIELD_H = templates.FIELD_H, FIELD_DOWN = -templates.FIELD_TOP,
     FIELD_SHIFT_X = templates.FIELD_SHIFT_X, FIELD_SHIFT_Y = templates.FIELD_SHIFT_Y,
     NDROPS = 0, DRAW_LENS = 0, HEAT_ON = W.heat and 1 or 0, DRAW_HEAT = 0, DROP_SIZE = templates.DROP_SIZE, LENS_TW = templates.LENS_TW,
@@ -3512,11 +4044,223 @@ local function install()
     -- the field row blended for the screen row, a zero on each side
     values.FROW = core.allocate(templates.FIELD_W + 32, true)
   end
+  -- night (experimental): needs the entities, the terrain heights and the units; drawn in a match
+  -- with the setting on, and in the map editor while its test panel's check box is on
+  values.NIGHT_ON, values.DRAW_NIGHT = 0, 0
+  do
+    local ok, err = pcall(function()
+      local had = A.fires
+      if not had then bindFires() end
+      NIGHT.ents = A.fires
+      -- without smoke the fires stay unwatched
+      if not had and not W.smoke then A.fires = nil end
+      if not A.heights then bindTerrain() end
+      A.units = u32(scan("units") + 6)
+      A.unitMax = u32(scan("unitMax") + 2)
+      if A.unitMax < 2500 or A.unitMax > 20000 then fail("the unit array's length is not where expected") end
+      A.blit = scan("blit")
+      A.bldArray = u32(scan("bldArray") + 3) - 0xD2
+      local flat = scan("flat")
+      A.flat1, A.flat2 = u32(flat + 2), u32(flat + 10)
+      A.liveh = u32(scan("liveh") + 9)
+      A.bidmap = u32(scan("bidmap") + 4)
+      A.tilecall = scan("tilecall") + 5
+      if A.tilecall + core.readInteger(A.tilecall - 4) ~= A.blit then fail("renderMap's tile call is not where expected") end
+      if core.readInteger(A.blit + 0x1A) ~= 0x00147D83 or core.readSmallInteger(A.blit + 0x1E) & 0xFFFF ~= 0x057F then
+        fail("the picture routine is already changed")
+      end
+      -- the tiles' tops and sides, drawn by routines of their own
+      -- (another module may have put a jump in place of the call for the tops, to code that makes the
+      -- call itself: Improved Tunnelers' marks; then that call is the one to take)
+      local top, side = scan("walltop") - 5, scan("wallside")
+      local topcall = top
+      if core.readByte(top) & 0xFF == 0xE9 then topcall = (top + 5 + core.readInteger(top + 1)) & 0xFFFFFFFF end
+      local function target(a)
+        if core.readByte(a) & 0xFF ~= 0xE8 then fail("a call for the tiles' tops or sides is not where expected") end
+        return (a + 5 + core.readInteger(a + 1)) & 0xFFFFFFFF
+      end
+      A.walls = { G_Y = u32(top + 10), G_LIFT = u32(top + 16), G_X = u32(top + 22), G_DY = u32(top + 28),
+        G_COLS = u32(side + 25), G_SIDE = u32(scan("wallrows") + 22), TOPDRAW = target(topcall),
+        SIDEDRAW1 = target(side + 0x40), SIDEDRAW2 = target(side + 0xD3), SIDEDRAWF = target(side + 0xEE) }
+      A.wallcalls = { { topcall, 0 }, { side + 0x40, 5 }, { side + 0xEE, 20 }, { side + 0xD3, 10 }, { side + 0xE7, 10 } }
+      -- (the one under a building may already go through another module's code outside the game's:
+      -- Interface and Visual Fixes' tower doors; the night calls that then)
+      local under = A.walls.SIDEDRAWF
+      if under ~= A.walls.SIDEDRAW1 and under >= 0x400000 and under < 0x600000
+        or target(side + 0xE7) ~= A.walls.SIDEDRAW2 then
+        fail("the calls for the tiles' sides differ")
+      end
+      -- the picture being drawn, the pictures' places from the pictures' memory, each .gm1's first
+      local td, tree = A.walls.TOPDRAW, scan("treecall")
+      if core.readByte(td + 0x32) & 0xFF ~= 0xA1 or core.readInteger(td + 0x37) & 0xFFFFFF ~= 0x850C8B
+        or core.readSmallInteger(td + 0x3E) & 0xFFFF ~= 0x0D03 or core.readInteger(tree + 0x15) & 0xFFFFFF ~= 0x850C8B then
+        fail("the pictures' tables are not where expected")
+      end
+      A.pics = { GMPIC = u32(td + 0x33), PICOFF = u32(td + 0x3A), PICBASE = u32(td + 0x40) }
+      A.firstpic, A.tree, A.pics.ANIMBLIT = u32(tree + 0x18), tree + 0xA4, target(tree + 0xA4)
+    end)
+    if ok then
+      NIGHT.ready, NIGHT.on, NIGHT.ed = true, experimental.night, experimental.night
+      -- the armies on their way to the player hold back the dusk
+      if experimental.cycle and (experimental.night or experimental.button) then
+        local fine, why = pcall(function()
+          if not A.players then bindAttacks() end
+        end)
+        if not fine then log(WARNING, "Map Weather: a night may fall during an attack: " .. tostring(why)) end
+      end
+      -- the light map (a word a cell of 8 x 8 pixels), one blended row of it, the falloff by
+      -- (distance / radius)^2 in 64ths (0..256), and the tints (16-byte aligned)
+      values.LMAP = core.allocate(2 * (SURF_W // 8 + 16) * (SURF_ROWS // 8 + 72) + 64, true)
+      values.LROW = core.allocate(2 * (SURF_W // 8 + 16) + 64, true)
+      values.FMAP = core.allocate(2 * (SURF_W // 8 + 16) * (SURF_ROWS // 8 + 72) + 64, true)
+      values.FLYMAP = core.allocate(2 * (SURF_W // 8 + 16) * (SURF_ROWS // 8 + 72) + 64, true)
+      -- the wall maps (left facing, right facing, round, facing the view), one block, then those of
+      -- the lights standing up on a structure
+      values.NMSZ = 2 * (SURF_W // 8 + 16) * (SURF_ROWS // 8 + 72) + 64
+      values.LMAPL = core.allocate(12 * values.NMSZ, true)
+      -- the light heights (a word a cell, screen px): the top map's (over the map's zero), the wall
+      -- maps' (over the light's ground), the ground map's (over the map's zero), at + 5 the wall maps'
+      -- of the lights up on a structure, at + 9 those of the lights on other ground and + 10 that ground
+      values.HMAP = core.allocate(11 * values.NMSZ, true)
+      -- the top map: lights up on a structure, for what lies flat about as high
+      values.TOPMAP = core.allocate(values.NMSZ, true)
+      -- each tile's piece height (px over its tile, 0..255) as the game drew it: written this
+      -- frame, read by the rays (the last drawn frame's), swapped when the map is drawn
+      local toh = core.allocate(2 * TILES + 64, true)
+      w32(D + templates.OFF.TOHW, toh)
+      w32(D + templates.OFF.TOHR, toh + TILES + 32)
+      -- the direction (0..15) of an offset (x, y) scaled to -16..16 each, 33 x 33
+      values.ANG = core.allocate(33 * 33, true)
+      for iy = 0, 32 do
+        local row = {}
+        for ix = 0, 32 do
+          -- the ray before it << 4 | how far toward the next, in 16ths
+          row[ix + 1] = math.floor(math.atan(iy - 16, ix - 16) / (math.pi / 8) * 16) % 256
+        end
+        core.writeBytes(values.ANG + 33 * iy, row)
+      end
+      -- the tile rows: index - x, first x, last x (the 80400 tiles' diamond)
+      values.ROWT = core.allocate(400 * 12, true)
+      do
+        local first = 0
+        for y = 0, 399 do
+          local x0, x1 = 199 - y, 200 + y
+          if y >= 200 then x0, x1 = y - 200, 599 - y end
+          w32(values.ROWT + 12 * y, (first - x0) & 0xFFFFFFFF)
+          w32(values.ROWT + 12 * y + 4, x0)
+          w32(values.ROWT + 12 * y + 8, x1)
+          first = first + x1 - x0 + 1
+        end
+      end
+      -- brightest right at the light, half at 0.42 of the radius, then a long soft end
+      values.FALL = core.allocate(4 * 65, true)
+      for q = 0, 64 do
+        local f = (1 - q / 64) ^ 2 / (1 + 2 * q / 64)
+        w32(values.FALL + 4 * q, math.floor(256 * f + 0.5))
+      end
+      -- the tags (a word a map picture pixel), what of them holds (a byte each), the picture column
+      -- under each screen column
+      values.TAGS = core.allocate(2 * SURF_W * SURF_ROWS + 64, true)
+      values.OBJ = core.allocate(SURF_W * SURF_ROWS + 80, true) + 16
+      values.XMAP = core.allocate(4 * (SURF_W + 16), true)
+      -- what every colour (16 bits) becomes at night without any light
+      values.NLUT = core.allocate(2 * 0x10000, true)
+      -- where the wall maps have light (T.nightMath)
+      values.NV = (core.allocate(448 + 16, true) + 15) & ~15
+      values.NCNT = core.allocate(values.NMSZ + 4 * (SURF_W // 8 + 64), true)
+      -- a byte a picture pixel: the light of a building with a height map, or the height / 2 of what
+      -- lies flat up high (from the view's corner; a tile may begin left of it)
+      values.MLIT = core.allocate(SURF_W * SURF_ROWS + 4096 + 96, true) + 4096
+      -- the units' lights by type (T.night's nt_carry): 0 now and then a torch; 1 none: animals,
+      -- riders (knights, horse archers), assassins, siege tents, the ghost; 2 slaves, 3 fire throwers
+      -- and fire eaters; 4 siege engines, while manned; 5 burning people and animals
+      values.NTYPES = core.allocate(80, true)
+      for kind, list in pairs({ { 9, 28, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 54, 62, 67, 73, 74 },
+        { 71 }, { 66, 76 }, { 39, 40, 41, 58, 59, 60, 61, 77 }, { 2, 68, 69 } }) do
+        for _, t in ipairs(list) do core.writeByte(values.NTYPES + t, kind) end
+      end
+      -- each unit: a torch by its number (one in experimental.torches), or as the one of a group without
+      -- any, how far it is lit; the cells of 8 x 8 tiles (with an edge): when a torch was there last, the
+      -- number of one held for the group and when
+      values.NTNAT, values.NTHOLD = core.allocate(A.unitMax + 1, true), core.allocate(A.unitMax + 1, true)
+      values.NTLEV, values.NTCELL = core.allocate(A.unitMax + 1, true), core.allocate(16 * 64 * 53, true)
+      do
+        local nat = {}
+        for u = 0, A.unitMax do
+          nat[u + 1] = ((u * 0x9E3779B1 & 0xFFFFFFFF) >> 16) * experimental.torches >> 16 == 0 and 1 or 0
+        end
+        for at = 0, A.unitMax, 4096 do
+          core.writeBytes(values.NTNAT + at, { table.unpack(nat, at + 1, math.min(#nat, at + 4096)) })
+        end
+      end
+      -- people, flags and flames marked one by one (T.nightUnit, T.nightSlots): each slot's unit and
+      -- foot, its light; each unit's light on itself (| the frame << 8); a frame's fires (T.nightEnts)
+      values.SLU, values.SLT = core.allocate(8 * 768, true), core.allocate(4 * 768, true)
+      values.NCAR, values.FCL = core.allocate(4 * (A.unitMax + 1), true), core.allocate(48 * 48, true)
+      -- how two lights (0..128 each) meet: the brighter and a share of the other, less the brighter it
+      -- is already, so a crowd of torches stays a soft glow
+      values.BLEND = core.allocate(129 * 129, true)
+      for a = 0, 128 do
+        local row = {}
+        for c = 0, 128 do
+          local m = math.max(a, c)
+          row[c + 1] = math.floor(m + (math.sqrt(a * a + c * c) - m) * math.max(0, 1 - m / 118) + 0.5)
+        end
+        core.writeBytes(values.BLEND + 129 * a, row)
+      end
+      NIGHT.k = (core.allocate(41 * 16 + 16, true) + 15) & ~15
+      for lane = 0, 7 do
+        core.writeSmallInteger(NIGHT.k + 2 * lane, lane)
+        core.writeSmallInteger(NIGHT.k + 112 + 2 * lane, 0xFF)
+        core.writeSmallInteger(NIGHT.k + 128 + 2 * lane, 0x80)
+        core.writeSmallInteger(NIGHT.k + 144 + 2 * lane, 1)
+        core.writeSmallInteger(NIGHT.k + 208 + 2 * lane, 5)
+        core.writeSmallInteger(NIGHT.k + 224 + 2 * lane, 3)
+        core.writeSmallInteger(NIGHT.k + 240 + 2 * lane, 27)
+        core.writeSmallInteger(NIGHT.k + 192 + 2 * lane, 24)
+        core.writeSmallInteger(NIGHT.k + 272 + 2 * lane, 0xC0)
+        core.writeSmallInteger(NIGHT.k + 480 + 2 * lane, 0xBFBF)
+        core.writeSmallInteger(NIGHT.k + 496 + 2 * lane, 0xC1C1)
+        core.writeSmallInteger(NIGHT.k + 512 + 2 * lane, 0xFFFF)
+        core.writeSmallInteger(NIGHT.k + 544 + 2 * lane, 0x3F3F)
+        core.writeSmallInteger(NIGHT.k + 560 + 2 * lane, 0xC0C0)
+        for k, v in ipairs({ 256, 12, 25, 7, 8 }) do core.writeSmallInteger(NIGHT.k + 560 + 16 * k + 2 * lane, v) end
+      end
+      -- green to 5 bits: 1 for 565, 0 for 555 (shift counts)
+      w32(NIGHT.k + 160, 1)
+      values.NK, values.NXK = NIGHT.k, xk
+      values.UNITS, values.UNIT_CAP = A.units, A.unitMax
+      values.ENTS, values.ENT_MAX = NIGHT.ents, A.entityMax
+      values.HEIGHTS, values.LIFT, values.NTILES = A.heights, A.lift, TILES
+      -- the lift of the heights 0..767 (T.nightLayer)
+      values.LIFTX = core.allocate(4 * 768, true)
+      values.BUILDINGS, values.ISZOOM2 = A.bldArray, u32(A.blit + 0x27)
+      values.FLAT1, values.FLAT2, values.LIVEH = A.flat1, A.flat2, A.liveh
+      values.BIDMAP, values.TILECALL, values.DRAWX = A.bidmap, A.tilecall, u32(A.tilecall - 0x10)
+      -- each building's light level while and after someone is inside (0..255)
+      values.NWS = core.allocate(2048, true)
+      -- buildings someone is inside this frame
+      values.NOCC = core.allocate(2048, true)
+      -- building types lit while troops are on them (1) or anyone is in them (2): NIGHT.models
+      values.MANT, values.UPASS = core.allocate(256, true), 0x402
+      for name, v in pairs(A.walls) do values[name] = v end
+      for name, v in pairs(A.pics) do values[name] = v end
+      values.TGXBLIT, values.BLIT_GO, values.BLIT_OUT = A.blit, A.blit + 0x25, A.blit + 0x20
+      values.NIGHT_ON = 1
+      values.NIGHT_MAPS = NIGHT.models(values)
+      values.SPRITES = NIGHT.sprites(values)
+      if values.SPRITES > 0 then log(INFO, "Map Weather: " .. values.SPRITES .. " small pictures with a height map") end
+      if values.NIGHT_MAPS > 0 then log(INFO, "Map Weather: " .. values.NIGHT_MAPS .. " building model(s) with a height map") end
+    else
+      log(experimental.night and ERROR or WARNING, "Map Weather: no night: " .. tostring(err))
+    end
+  end
   values.HAZE_ON, values.DRAW_HAZE = W.haze and 1 or 0, 0
   if #LIVE > 0 or W.flash or W.haze then
     -- one row of coverage: gathered from a sheet's texture, or full for a flash
     values.ROWBUF = core.allocate(SURF_W + 32, true)
     values.TEXBUF = core.allocate(SURF_W + 32, true)
+    values.TEXLIN = core.allocate(SURF_W + 32, true)
     values.FSTRIP = core.allocate(SURF_W + 32, true)
   end
   if #LIVE > 0 then values.NSHEETS, values.SHEET_DATA = #LIVE, SHEETS end
@@ -3563,7 +4307,17 @@ local function install()
   end
   for name, o in pairs(OFF) do values["D_" .. name] = D + o end
   -- each script gets only the values it uses (every name takes some of FASM's fixed 64 KB)
-  local function assemble(script)
+  local function assemble(script, inline)
+    -- without its comments (fasm's 64 KB holds the source too)
+    script = script:gsub(";[^\n]*", ""):gsub("\n[ \t]*\n", "\n")
+    if inline then
+      -- a long script: the numbers in the names' places (each name fasm knows costs room)
+      script = script:gsub("%f[%w_][%a_][%w_]*", function(name)
+        local v = values[name] or templates.DEPTH_NAMES[name]
+        return v and string.format("0x%X", v) or nil
+      end)
+      return core.allocateAssembly(script, {})
+    end
     local used = {}
     for name, value in pairs(values) do
       if script:find("%f[%w_]" .. name .. "%f[^%w_]") then used[name] = value end
@@ -3596,9 +4350,193 @@ local function install()
     values.FLYPART = assemble(templates.fly)
   end
   values.PARTICLES = assemble(templates.particles)
-  if #LIVE > 0 then values.DRAW_SHEETS = assemble(templates.sheets) end
+  if #LIVE > 0 then values.DRAW_SHEETS = assemble(templates.sheets, true) end
   if W.flash then values.DRAW_FLASH = assemble(templates.flash) end
   if W.haze then values.DRAW_HAZE = assemble(templates.haze) end
+  if values.NIGHT_ON > 0 then
+    values.NIGHT_SPLAT = assemble(templates.nightSplat)
+    values.NIGHT_MARK = assemble(templates.nightMark)
+    values.NIGHT_WORLD = assemble(templates.nightWorld)
+    values.NIGHT_SCREEN = assemble(templates.nightScreen)
+    -- the buildings with a height map
+    local maps = values.NIGHT_MAPS > 0
+    if maps then values.NIGHT_DREC = assemble(templates.depthRec) end
+    values.NIGHT_PUT = assemble(templates.nightPut, true)
+    values.NIGHT_FLICK = assemble(templates.nightFlick)
+    if maps then
+      values.NIGHT_DLIT = assemble(templates.depthLight, true)
+      values.NIGHT_GLOW = assemble(templates.depthGlow, true)
+      values.NIGHT_DREF = assemble(templates.depthRefresh, true)
+      values.NIGHT_DCOV = assemble(templates.depthCover, true)
+      values.NIGHT_DLAY = assemble(templates.depthLayer, true)
+    end
+    values.NIGHT_MATH = assemble(templates.nightMath, true)
+    values.NIGHT_FACE = assemble(templates.nightFace, true)
+    values.NIGHT_APPLY = assemble(templates.nightApply, true)
+    values.NIGHT_FLY = assemble(templates.nightFly)
+    values.NIGHT_SLOTS = assemble(templates.nightSlots, true)
+    values.NIGHT_ENTS = assemble(templates.nightEnts)
+    values.NIGHT_SETUP = assemble(templates.nightSetup)
+    values.DRAW_NIGHT = assemble(templates.night, true)
+    values.NIGHT_LAYER = assemble(templates.nightLayer)
+    values.NIGHT_SPR = assemble(templates.nightSprite, true)
+    values.NIGHT_TAGH = assemble(templates.nightTagHelp)
+    values.NIGHT_WALL = assemble(templates.nightWall, true)
+    -- the tiles' tops and sides (walls, cliffs) are tagged as they are drawn
+    for _, c in ipairs(A.wallcalls) do
+      core.writeCode(c[1], { 0xE8, core.itob(core.getRelativeAddress(c[1], values.NIGHT_WALL + c[2], -5)) })
+    end
+    -- and the trees and bushes, by the game's other picture routine
+    if values.SPRITES > 0 then
+      core.writeCode(A.tree, { 0xE8, core.itob(core.getRelativeAddress(A.tree, values.NIGHT_SPR + 10, -5)) })
+    end
+    -- people: each marked as it is drawn
+    values.UHMAX = 8192
+    values.UHBUF = (core.allocate(16 * 8192 + 16, true) + 15) & ~15
+    values.UNITPRE, values.UNITPOST = 0, 0
+    do
+      local ok, err = pcall(function()
+        local pre, post = scan("unitPre"), scan("unitPost")
+        if post - pre ~= 0x188 then error("a unit's drawing is not as expected") end
+        values.UNITPRE, values.UNITPOST = pre, post
+      end)
+      -- Building Overlays draws what stands on a building again in strips and says whose they are
+      local overlays = modules["building-overlays"]
+      values.GOODSMARK = overlays and overlays.getGoodsMark and overlays:getGoodsMark() or 0
+      values.GOODSLOT = core.allocate(512 * 8, true)
+      values.NIGHT_UNIT = assemble(templates.nightUnit)
+      if ok then
+        for k, a in ipairs({ values.UNITPRE, values.UNITPOST }) do
+          core.writeCode(a, { 0xE9, core.itob(core.getRelativeAddress(a, values.NIGHT_UNIT + 5 * (k - 1), -5)) })
+        end
+        -- those renderMap draws itself: its calls with 5 and with 6 arguments, past its loop's start
+        -- (another module's own routine may be there already: it stays the one called)
+        ok, err = pcall(function()
+          local loop, sites, done = scan("unitLoop"), {}, {}
+          for args, list in pairs({ [5] = { 0x24D, 0x4C1, 0x5A4, 0x61D, 0x9A5, 0xA3B, 0xAB4 },
+            [6] = { 0x26C, 0x3D1, 0x44B, 0x50F, 0x832, 0x8AB, 0x90D } }) do
+            for _, o in ipairs(list) do
+              local a = loop + o
+              if core.readByte(a) & 0xFF ~= 0xE8 then error("a call at " .. o .. " is not where expected") end
+              sites[#sites + 1] = { a, (a + 5 + core.readInteger(a + 1)) & 0xFFFFFFFF, args }
+            end
+          end
+          for _, c in ipairs(sites) do
+            local key = c[2] * 8 + c[3]
+            if not done[key] then
+              values.TARGET, values.ARGS = c[2], c[3]
+              done[key] = assemble(templates.unitCall)
+            end
+            core.writeCode(c[1], { 0xE8, core.itob(core.getRelativeAddress(c[1], done[key], -5)) })
+          end
+        end)
+      end
+      if not ok then
+        log(WARNING, "Map Weather: people are lit as what is behind them: " .. tostring(err))
+      end
+    end
+    -- the picture routine tags what it draws on the map (a jump past its frame, at +0x1A)
+    values.FIRSTPIC = A.firstpic
+    local tag = assemble(templates.nightTag, true)
+    local at = A.blit + 0x1A
+    core.writeCode(at, { 0xE9, core.itob(core.getRelativeAddress(at, tag, -5)), 0x90 })
+    -- the minimap
+    if experimental.mini > 0 then
+      local ok, err = pcall(function()
+        local at = scan("minimap")
+        local mini = (core.allocate(160 + 16, true) + 15) & ~15
+        values.MINI, values.MINIPITCH, values.ALTR, values.RESUME = mini, u32(at + 8), u32(at + 46), at + 51
+        local code = assemble(templates.nightMini)
+        core.writeCode(at + 44, { 0xE9, core.itob(core.getRelativeAddress(at + 44, code, -5)), 0x90, 0x90 })
+        NIGHT.map = mini
+      end)
+      values.RESUME = nil
+      if not ok then log(WARNING, "Map Weather: the minimap stays as bright at night: " .. tostring(err)) end
+    end
+    -- flags, smoke and what flies: each call that draws one of them (another module's own routine may
+    -- be there already: it stays the one called)
+    do
+      local ok, err = pcall(function()
+        local rg = scan("renderGM")
+        values.GMFIRST, values.HDR = u32(rg + 0xC), u32(rg + 0x43)
+        values.ISZOOM2 = values.ISZOOM2 or u32(A.blit + 0x27)
+        values.EPMAX = 4096
+        values.EPBUF = (core.allocate(16 * 4096 + 16, true) + 15) & ~15
+        values.PICH = assemble(templates.pictureHook, true)
+        if values.GOODSMARK ~= 0 then
+          core.writeInteger(values.GOODSMARK + 16, values.PICH + 10)
+          core.writeInteger(values.GOODSMARK + 20, values.PICH + 15)
+        end
+        local done = {}
+        local function wrap(a, args)
+          if core.readByte(a) & 0xFF ~= 0xE8 then error("a picture's call is not where expected") end
+          local to = (a + 5 + core.readInteger(a + 1)) & 0xFFFFFFFF
+          if not done[to] then
+            values.TARGET, values.ARGS = to, args
+            done[to] = assemble(templates.pictureCall)
+          end
+          core.writeCode(a, { 0xE8, core.itob(core.getRelativeAddress(a, done[to], -5)) })
+        end
+        local pic = scan("entityPicture")
+        wrap(pic + 0x19, 7)
+        wrap(pic + 0x2F, 5)
+        wrap(pic + 0x42, 4)
+        -- the small flags (gm 0xBD) on buildings and siege engines
+        local pe = 0x400000 + u32(0x40003C)
+        local from, to = 0x401000, 0x401000 + u32(pe + 0x1C)
+        for _ = 1, 64 do
+          local ok2, a = pcall(core.scanForAOB, "68 BD 00 00 00 B9 ? ? ? ? E8", from, to)
+          if not ok2 or not a or a == 0 then break end
+          wrap(a + 10, 4)
+          from = a + 15
+        end
+      end)
+      if not ok then log(WARNING, "Map Weather: flags and what flies are lit as the ground: " .. tostring(err)) end
+    end
+    -- the pictures drawn over a building with a height map, its worker's
+    if maps then
+      local ok, err = pcall(function()
+        local one, two = scan("overlayCalls") + 0xE, scan("overlayCall2") + 0x23
+        local sites = { { one, 0 }, { one + 0xA, 5 }, { two, 5 } }
+        local function target(a)
+          if core.readByte(a) & 0xFF ~= 0xE8 then error("a call of the overlays is not where expected") end
+          return (a + 5 + core.readInteger(a + 1)) & 0xFFFFFFFF
+        end
+        values.OVONE, values.OVTWO = target(one), target(one + 0xA)
+        if target(two) ~= values.OVTWO then error("the overlays' calls differ") end
+        local code = assemble(templates.overlayHook, true)
+        for _, c in ipairs(sites) do
+          core.writeCode(c[1], { 0xE8, core.itob(core.getRelativeAddress(c[1], code + c[2], -5)) })
+        end
+      end)
+      if not ok then log(WARNING, "Map Weather: workers in workshops are lit as the ground: " .. tostring(err)) end
+    end
+  end
+  -- flags stream to the side the wind blows to (mirrored round their pole, wind from the right)
+  do
+    local ok, err = pcall(function()
+      local rg = scan("renderGM")
+      local function at(o, b)
+        for i, v in ipairs(b) do
+          if core.readByte(rg + o + i - 1) & 0xFF ~= v then error(string.format("renderGM +0x%X", o + i - 1)) end
+        end
+      end
+      at(0x5C, { 0x83, 0xFE, 0x02, 0x75, 0x23, 0x52 })
+      at(0x40, { 0x0F, 0xBF, 0x80 })
+      at(0x7F, { 0xE8 })
+      local anim = rg + 0x84 + core.readInteger(rg + 0x80)
+      if core.readByte(anim + 0xD1) & 0xFF ~= 0x8B or core.readByte(anim + 0xD2) & 0xFF ~= 0x0D then
+        error("animation routine")
+      end
+      values.RG_ANIM, values.RG_NOTANIM, values.ANIM = rg + 0x61, rg + 0x84, anim
+      values.HDR, values.MAPSURF = u32(rg + 0x43), u32(anim + 0xD3)
+      values.ISZOOM2 = values.ISZOOM2 or u32((A.blit or scan("blit")) + 0x27)
+      values.FBUF, values.FROWB = core.allocate(240 * 160 * 2, true), core.allocate(240 * 2, true)
+      local code = assemble(templates.flagFlip)
+      core.writeCode(rg + 0x5C, { 0xE9, core.itob(core.getRelativeAddress(rg + 0x5C, code, -5)) })
+    end)
+    if not ok then log(WARNING, "Map Weather: flags keep their side: " .. tostring(err)) end
+  end
   if W.lens then
     values.LENS_RESOLVE = assemble(templates.lensResolve)
     values.DRAW_LENS = assemble(templates.lens)
@@ -3641,7 +4579,21 @@ local function install()
   -- the screen layer draws in a game (else it only has the editor's test panel)
   values.SCREEN_GAME = (not map or #LIVE > 0 or W.flash or W.lens or W.heat or values.NSMOKE > 0) and 1 or 0
   -- the map editor's weather test panel; without winProcHandler its clicks reach the editor too
+  -- and the match's night button, in the same place with the same code
   values.PANEL, values.DRAW_PANEL = 0, 0
+  values.BUTTON, values.SCREENID, values.MODAL = 0, 0, 0
+  if NIGHT.ready and experimental.button then
+    local ok, err = pcall(function()
+      values.SCREENID = u32(scan("matchScreen") + 2)
+      values.MODAL = A.modal or u32(scan("modal") + 2)
+    end)
+    if ok then
+      values.BUTTON = 1
+      values.SCREEN_GAME = 1
+    else
+      log(WARNING, "Map Weather: no night button in a match: " .. tostring(err))
+    end
+  end
   local okEd, errEd = pcall(function()
     local at = scan("menuMouse")
     if core.readByte(at + 0x19) & 0xFF ~= 0xB9 then fail("the mouse is not where expected") end
@@ -3674,6 +4626,7 @@ local function install()
     values.DRAW_PANEL = assemble(templates.panel)
     values.PANEL = 1
     A.panelMouse = mouse
+    if values.BUTTON > 0 then A.buttonMouse = mouse end
   end)
   if not okEd then log(WARNING, "Map Weather: no weather test panel in the map editor: " .. tostring(errEd)) end
   local screen = (values.SCREEN_GAME > 0 or values.PANEL > 0) and assemble(templates.screen)
@@ -3691,6 +4644,8 @@ local function install()
 
   -- the tick scheduler stores its tick period
   if A.tick then core.insertCode(A.tick + 16, 6, { 0x89, 0x0D, core.itob(D + OFF.TICK) }, nil, "after") end
+  -- the night reads the picture as the game drew it, before the weather is drawn on it
+  if values.NIGHT_LAYER and values.NIGHT_LAYER ~= 0 then render:addLayer(values.NIGHT_LAYER) end
   render:addLayer(draw)
   if screen then render:addScreenLayer(screen) end
   w32(D + OFF.ON, 1)
@@ -3760,6 +4715,20 @@ end
 function M:enable(config)
   local e = type(config) == "table" and config.experimental or nil
   experimental.lens = type(e) == "table" and e.lens_drops == true
+  experimental.night = type(e) == "table" and e.night == true
+  local function number(k, lo, hi, d)
+    return math.max(lo, math.min(hi, type(e) == "table" and tonumber(e[k]) or d))
+  end
+  experimental.cycle = not (type(e) == "table" and e.night_cycle == false)
+  experimental.length = number("night_length", 1, 30, 4) * 60
+  -- at least as much day as night
+  experimental.every = math.max(number("night_every", 5, 60, 20) * 60, 2 * experimental.length)
+  experimental.strength = number("night_strength", 20, 100, 100) / 100
+  -- dusk and dawn: a share of a third of the day each (0: at once)
+  experimental.turn = math.max(1, number("night_transition", 0, 100, 25) / 100 * (experimental.every - experimental.length) / 3)
+  experimental.torches = math.floor(number("night_torches", 1, 20, 5))
+  experimental.button = not (type(e) == "table" and e.night_button == false)
+  experimental.mini = number("night_minimap", 0, 60, 30) / 100
 end
 
 function M:disable(config) end
