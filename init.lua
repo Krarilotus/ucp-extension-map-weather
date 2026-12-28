@@ -1154,6 +1154,10 @@ local function step()
   -- the map editor: its test panel picks no weather, the match weather or one state held
   local inEditor = u32(A.gamemode) == 1
   -- the test panel is made on the first step in the map editor
+  if inEditor and A.editorLayer then
+    modules["map-render"]:addScreenLayer(A.editorLayer)
+    A.editorLayer = nil
+  end
   if inEditor and A.panelMouse then
     local ok, panel, why = pcall(function()
       return require("editor").new({ core = core, D = D, OFF = OFF, u32 = u32, w32 = w32,
@@ -2900,7 +2904,7 @@ function NIGHT.button()
     end)
     if not ok or not button then
       A.buttonMouse = nil
-      log(WARNING, "Map Weather: no night button: " .. tostring(ok and why or button))
+      log(ERROR, "Map Weather: no night button in a match: " .. tostring(ok and why or button))
       return
     end
     A.button = button
@@ -4469,12 +4473,15 @@ local function install()
           core.writeInteger(values.GOODSMARK + 20, values.PICH + 15)
         end
         local done = {}
+        -- Building Overlays, installing later, tells its sites apart by the routine they call
+        local overlays = modules["building-overlays"]
         local function wrap(a, args)
           if core.readByte(a) & 0xFF ~= 0xE8 then error("a picture's call is not where expected") end
           local to = (a + 5 + core.readInteger(a + 1)) & 0xFFFFFFFF
           if not done[to] then
             values.TARGET, values.ARGS = to, args
             done[to] = assemble(templates.pictureCall)
+            if overlays and overlays.registerCallWrapper then overlays:registerCallWrapper(done[to], to) end
           end
           core.writeCode(a, { 0xE8, core.itob(core.getRelativeAddress(a, done[to], -5)) })
         end
@@ -4579,7 +4586,8 @@ local function install()
   if values.NSMOKE > 0 then values.DRAW_SMOKE = assemble(templates.smoke) end
   values.VIEW = assemble(map and templates.mapView or templates.view)
   -- the screen layer draws in a game (else it only has the editor's test panel)
-  values.SCREEN_GAME = (not map or #LIVE > 0 or W.flash or W.lens or W.heat or values.NSMOKE > 0) and 1 or 0
+  values.SCREEN_GAME = (not map or #LIVE > 0 or W.flash or W.lens or W.heat or values.NSMOKE > 0
+    or values.NIGHT_ON > 0) and 1 or 0
   -- the map editor's weather test panel; without winProcHandler its clicks reach the editor too
   -- and the match's night button, in the same place with the same code
   values.PANEL, values.DRAW_PANEL = 0, 0
@@ -4591,7 +4599,6 @@ local function install()
     end)
     if ok then
       values.BUTTON = 1
-      values.SCREEN_GAME = 1
     else
       log(ERROR, "Map Weather: no night button in a match: " .. tostring(err))
     end
@@ -4625,12 +4632,20 @@ local function install()
     else
       log(WARNING, "Map Weather: without winProcHandler the editor panel's clicks reach the editor too")
     end
+    if values.BUTTON > 0 and values.NOPROC == 1 then
+      values.BUTTON = 0
+      log(ERROR, "Map Weather: no night button in a match: its clicks would reach the map too (needs winProcHandler)")
+    end
     values.DRAW_PANEL = assemble(templates.panel)
     values.PANEL = 1
     A.panelMouse = mouse
     if values.BUTTON > 0 then A.buttonMouse = mouse end
   end)
-  if not okEd then log(WARNING, "Map Weather: no weather test panel in the map editor: " .. tostring(errEd)) end
+  if not okEd then
+    log(WARNING, "Map Weather: no weather test panel in the map editor: " .. tostring(errEd))
+    if values.BUTTON > 0 then log(ERROR, "Map Weather: no night button in a match: " .. tostring(errEd)) end
+    values.BUTTON = 0
+  end
   local screen = (values.SCREEN_GAME > 0 or values.PANEL > 0) and assemble(templates.screen)
   local draw = assemble(templates.frame)
   -- the main loop's last check (both its paths meet there): the sounds' watch
@@ -4649,7 +4664,8 @@ local function install()
   -- the night reads the picture as the game drew it, before the weather is drawn on it
   if values.NIGHT_LAYER and values.NIGHT_LAYER ~= 0 then render:addLayer(values.NIGHT_LAYER) end
   render:addLayer(draw)
-  if screen then render:addScreenLayer(screen) end
+  -- (only the editor's test panel: added on the first step in the map editor, so a match runs none of it)
+  if screen and values.SCREEN_GAME > 0 then render:addScreenLayer(screen) else A.editorLayer = screen end
   w32(D + OFF.ON, 1)
 end
 
