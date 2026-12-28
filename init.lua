@@ -3917,9 +3917,11 @@ local function install()
 
   -- the particles' blend: T.row's 256 steps (`blend = "dither"`) or 32 (`blend = "plain"`)
   local full = W.blend == "dither" and 256 or 32
-  local lcolor = false
+  local lcolor, depth, steady = false, false, false
   for _, l in ipairs(W.layers) do
     if l.color then lcolor = true end
+    if l.depth > 0 then depth = true end
+    if l.steady then steady = true end
   end
   local xk = blendConstants(W.color, full)
   local r, g, b = math.floor(W.color[1]), math.floor(W.color[2]), math.floor(W.color[3])
@@ -3995,7 +3997,7 @@ local function install()
   local values = {
     MAPDRAW = map and 1 or 0, DITHER = W.blend == "dither" and 1 or 0, FLY = map and 0 or 1,
     FREEZE = W.pause == "wait" and 1 or 0, WINDY = W.windTurn == "round" and 1 or 0,
-    LCOLOR = lcolor and 1 or 0, SLANT = W.slant and 1 or 0,
+    LCOLOR = lcolor and 1 or 0, SLANT = W.slant and 1 or 0, DEPTH = depth and 1 or 0, STEADY = steady and 1 or 0,
     GAMEMODE = A.gamemode, TIMEGET = V.timeGetTime, RESX = V.resX, RESY = V.resY,
     HUDFLAG = V.menuBar, SURFPTR = V.surface, CAMX = V.camX, CAMY = V.camY,
     VIEWX = V.viewX, VIEWY = V.viewY, ZOOMOUT = V.zoomedOut,

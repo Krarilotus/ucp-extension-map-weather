@@ -729,10 +729,14 @@ end if
   sub [esi+4], eax
 if STORM
   cmp dword [D_MOVE], 0
+if STEADY > 0
   je pt_plain
   mov edi, [esi+16]
   cmp dword [edi+56], 0
   je pt_storm
+else
+  jne pt_storm
+end if
 end if
 pt_plain:
   mov eax, [esi+8]
@@ -913,6 +917,7 @@ end if
   mov [D_A], eax
   ; depth: lower on the screen (nearer) fewer of the layer's particles show, all at the top (far
   ; off); the low half of its phase ranks the particle, and it fades over the last 1/16 of it
+if DEPTH > 0
   mov ecx, [edi+52]
   test ecx, ecx
   jz sh_near
@@ -938,6 +943,7 @@ sh_dy:
   jz sh_ret
   mov [D_A], ecx
 sh_near:
+end if
   ; width now: particle width x state size x width factor, plus the added step (16.16 cells),
   ; in quarter cells
   mov eax, [esi+20]
