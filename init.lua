@@ -1104,6 +1104,20 @@ local buildMasks
 local turnSheets  -- moves the sheets with a map turn (defined with the map's orientations)
 
 local function step()
+  -- the map editor and the matches each have their own weather: T.frame swapped the data block and
+  -- the particles, here the random numbers and S (A.other holds the one put aside)
+  if u32(A.swaps) % 2 ~= (A.swapsSeen or 0) % 2 then
+    local other = A.other or { rng = 0x2545F491, S = {} }
+    rng, other.rng = other.rng, rng
+    local live = {}
+    for k, v in pairs(S) do live[k] = v end
+    for k in pairs(live) do S[k] = nil end
+    for k, v in pairs(other.S) do S[k] = v end
+    other.S, A.other = live, other
+    -- what step writes into the data block only once is written again
+    masksBuilt, NIGHT.set, NIGHT.rayO, NIGHT.q, NIGHT.miniQ = false, nil, nil, nil, nil
+  end
+  A.swapsSeen = u32(A.swaps)
   turnSheets()
   if not masksBuilt then buildMasks() end
   -- weather time: real time without gaps of more than 5 s
@@ -1154,9 +1168,10 @@ local function step()
   -- the map editor: its test panel picks no weather, the match weather or one state held
   local inEditor = u32(A.gamemode) == 1
   -- the test panel is made on the first step in the map editor
-  if inEditor and A.editorLayer then
-    modules["map-render"]:addScreenLayer(A.editorLayer)
-    A.editorLayer = nil
+  if A.editorLayer and inEditor ~= (A.editorLayerOn or false) then
+    local render = modules["map-render"]
+    if inEditor then render:addScreenLayer(A.editorLayer) else render:removeScreenLayer(A.editorLayer) end
+    A.editorLayerOn = inEditor
   end
   if inEditor and A.panelMouse then
     local ok, panel, why = pcall(function()
@@ -4010,6 +4025,8 @@ local function install()
     PAUSED = A.paused or noPause, QUIET = quiet,
     SURF_W = SURF_W, SURF_ROWS = SURF_ROWS,
     PARTS = PARTS, PARTS_DW = W.max * templates.PART_SIZE // 4, SINE = sine, PAD = pad,
+    WDATA = D, DATA_DW = templates.DATA_SIZE // 4, SAVE_D = core.allocate(templates.DATA_SIZE, true),
+    SAVE_PARTS = core.allocate(W.max * templates.PART_SIZE, true), SWAPS = core.allocate(4, true),
     LAYER_SIZE = templates.LAYER_SIZE, MASK_MAX = templates.MASK_MAX, LIFE = templates.LIFE,
     CORE = corePixel, STORM = W.storm and 1 or 0, X565 = xk, X555 = xk + 0x100,
     NSHEETS = 0, LIGHTNING = W.flash and 1 or 0, DRAW_SHEETS = 0, DRAW_FLASH = 0,
@@ -4664,9 +4681,12 @@ local function install()
   -- the night reads the picture as the game drew it, before the weather is drawn on it
   if values.NIGHT_LAYER and values.NIGHT_LAYER ~= 0 then render:addLayer(values.NIGHT_LAYER) end
   render:addLayer(draw)
-  -- (only the editor's test panel: added on the first step in the map editor, so a match runs none of it)
+  -- (only the editor's test panel: added while in the map editor, so a match runs none of it)
   if screen and values.SCREEN_GAME > 0 then render:addScreenLayer(screen) else A.editorLayer = screen end
   w32(D + OFF.ON, 1)
+  -- the map editor's data block starts as the match's does now (T.frame)
+  A.swaps = values.SWAPS
+  core.copyMemory(values.SAVE_D, D, templates.DATA_SIZE)
 end
 
 ---------------------------------------------------------------------------------------

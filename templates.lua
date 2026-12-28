@@ -165,8 +165,12 @@ T.LENS_MAX = 32
 -- every 100 ms. With MAPDRAW it checks the screen, then goes on to T.mapView, which draws the
 -- particles on the map picture; else T.screen draws them.
 T.frame = [[
-  cmp dword [D_ON], 0
-  je fr_ret
+  ; D_ON: 1 a match's weather, 2 the map editor's, 0 off
+  cmp dword [D_ON], 1
+  jne fr_other
+  cmp dword [GAMEMODE], 1
+  je fr_toeditor
+fr_go:
   call dword [TIMEGET]
   mov ecx, eax
   sub ecx, [D_NOW]
@@ -231,8 +235,8 @@ fr_step:
   call PAD
 fr_nostep:
 if MAPDRAW > 0
-  cmp dword [D_ON], 0
-  je fr_ret
+  cmp dword [D_ON], 1
+  jne fr_edit
 end if
   cmp dword [D_RESET], 0
   je fr_noreset
@@ -244,11 +248,6 @@ end if
   mov [D_RESET], eax
 fr_noreset:
 if MAPDRAW > 0
-  ; the map editor: only while its test panel plays a weather
-  cmp dword [GAMEMODE], 1
-  jne fr_game
-  cmp dword [D_EDPLAY], 0
-  je fr_ret
 fr_game:
   mov ebp, [RESX]
   mov ebx, [RESY]
@@ -267,8 +266,58 @@ fr_full:
   mov [D_W], ebp
   mov [D_H], ebx
   jmp VIEW
+; the map editor: only while its test panel plays a weather
+fr_edit:
+  cmp dword [D_ON], 0
+  je fr_ret
+  cmp dword [D_RESET], 0
+  je fr_edreset
+  mov edi, PARTS
+  mov ecx, PARTS_DW
+  xor eax, eax
+  cld
+  rep stosd
+  mov [D_RESET], eax
+fr_edreset:
+  cmp dword [D_EDPLAY], 0
+  jne fr_game
 end if
 fr_ret:
+  ret
+; The map editor and the matches each keep their own data block and particles: the first frame in
+; the editor and the first one back in a match swap them (and step swaps the lua side), so a match
+; goes on from the last match as if the editor had not been opened.
+fr_toeditor:
+  call fr_swap
+  mov dword [D_ON], 2
+  jmp fr_go
+fr_other:
+  cmp dword [D_ON], 2
+  jne fr_ret
+  cmp dword [GAMEMODE], 1
+  je fr_go
+  call fr_swap
+  jmp fr_go
+fr_swap:
+  mov esi, WDATA
+  mov edi, SAVE_D
+  mov ecx, DATA_DW
+  call fr_xchg
+  mov esi, PARTS
+  mov edi, SAVE_PARTS
+  mov ecx, PARTS_DW
+  call fr_xchg
+  inc dword [SWAPS]
+  ret
+fr_xchg:
+  mov eax, [esi]
+  mov edx, [edi]
+  mov [esi], edx
+  mov [edi], eax
+  add esi, 4
+  add edi, 4
+  dec ecx
+  jnz fr_xchg
   ret
 ]]
 

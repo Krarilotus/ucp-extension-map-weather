@@ -6,7 +6,7 @@ author: Krarilotus
 dependencies:
   framework: '>=3.0.8'
   frontend: '>=1.0.2'
-  map-render: ^1.0.1
+  map-render: ^1.0.2
 meta:
   version: 1.0.0
 game:
