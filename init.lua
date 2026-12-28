@@ -270,13 +270,14 @@ local function readSpec(spec)
   known({ particles = true, states = true, start = true, pressure = true, windChange = true, windEase = true,
     motionStart = true, variation = true, sheets = true, lightning = true, lens = true,
     sounds = true, smoke = true, heat = true, draw = true, blend = true, timing = true, pause = true,
-    windTurn = true, newGame = true, night = true })(spec, "weather")
+    windTurn = true, newGame = true, flags = true, night = true })(spec, "weather")
   out.draw = choice(spec, "draw", { "map", "screen" }, "draw")
   out.blend = choice(spec, "blend", { "plain", "dither" }, "blend")
   out.timing = choice(spec, "timing", { "real", "game" }, "timing")
   out.pause = choice(spec, "pause", { "run", "wait" }, "pause")
   out.windTurn = choice(spec, "windTurn", { "flip", "round" }, "windTurn")
   out.newGame = choice(spec, "newGame", { "fade", "fresh" }, "newGame")
+  out.flags = choice(spec, "flags", { "game", "wind" }, "flags")
 
   local function color3(t, path)
     t = t or {}
@@ -713,7 +714,7 @@ end
 ---------------------------------------------------------------------------------------
 
 local W                 -- the weather (readSpec)
-local experimental = { lens = false, night = false, button = true }
+local experimental = { lens = false, night = false, button = false }   -- the GUI settings, read before any plugin sets a weather
 -- nights that come and go: from one night to the next (+every), how long the dark lasts (+length)
 -- and how long dusk and dawn take, at the day's end and start (+turn), in seconds at normal speed;
 -- +strength how dark it gets (0..1). +button: the match's night button
@@ -723,7 +724,7 @@ experimental.turn = 80
 experimental.mini = 0.3
 -- one in so many soldiers and workers carries a torch
 experimental.torches = 5
-local NIGHT = {}           -- night (experimental): its functions and state, set up below   -- the GUI settings, read before any plugin sets a weather
+local NIGHT = {}           -- night (experimental): its functions and state, set up below
 local A = {}            -- game addresses
 local V                 -- the map picture's binding (Map Render)
 local D                 -- data block
@@ -4047,7 +4048,7 @@ local function install()
   -- night (experimental): needs the entities, the terrain heights and the units; drawn in a match
   -- with the setting on, and in the map editor while its test panel's check box is on
   values.NIGHT_ON, values.DRAW_NIGHT = 0, 0
-  do
+  if experimental.night or experimental.button then
     local ok, err = pcall(function()
       local had = A.fires
       if not had then bindFires() end
@@ -4085,9 +4086,7 @@ local function install()
       A.wallcalls = { { topcall, 0 }, { side + 0x40, 5 }, { side + 0xEE, 20 }, { side + 0xD3, 10 }, { side + 0xE7, 10 } }
       -- (the one under a building may already go through another module's code outside the game's:
       -- Interface and Visual Fixes' tower doors; the night calls that then)
-      local under = A.walls.SIDEDRAWF
-      if under ~= A.walls.SIDEDRAW1 and under >= 0x400000 and under < 0x600000
-        or target(side + 0xE7) ~= A.walls.SIDEDRAW2 then
+      if target(side + 0xE7) ~= A.walls.SIDEDRAW2 then
         fail("the calls for the tiles' sides differ")
       end
       -- the picture being drawn, the pictures' places from the pictures' memory, each .gm1's first
@@ -4106,7 +4105,7 @@ local function install()
         local fine, why = pcall(function()
           if not A.players then bindAttacks() end
         end)
-        if not fine then log(WARNING, "Map Weather: a night may fall during an attack: " .. tostring(why)) end
+        if not fine then log(ERROR, "Map Weather: a night may fall during an attack: " .. tostring(why)) end
       end
       -- the light map (a word a cell of 8 x 8 pixels), one blended row of it, the falloff by
       -- (distance / radius)^2 in 64ths (0..256), and the tints (16-byte aligned)
@@ -4252,7 +4251,7 @@ local function install()
       if values.SPRITES > 0 then log(INFO, "Map Weather: " .. values.SPRITES .. " small pictures with a height map") end
       if values.NIGHT_MAPS > 0 then log(INFO, "Map Weather: " .. values.NIGHT_MAPS .. " building model(s) with a height map") end
     else
-      log(experimental.night and ERROR or WARNING, "Map Weather: no night: " .. tostring(err))
+      log(ERROR, "Map Weather: no night: " .. tostring(err))
     end
   end
   values.HAZE_ON, values.DRAW_HAZE = W.haze and 1 or 0, 0
@@ -4432,7 +4431,7 @@ local function install()
         end)
       end
       if not ok then
-        log(WARNING, "Map Weather: people are lit as what is behind them: " .. tostring(err))
+        log(ERROR, "Map Weather: people are lit as what is behind them: " .. tostring(err))
       end
     end
     -- the picture routine tags what it draws on the map (a jump past its frame, at +0x1A)
@@ -4451,7 +4450,7 @@ local function install()
         NIGHT.map = mini
       end)
       values.RESUME = nil
-      if not ok then log(WARNING, "Map Weather: the minimap stays as bright at night: " .. tostring(err)) end
+      if not ok then log(ERROR, "Map Weather: the minimap stays as bright at night: " .. tostring(err)) end
     end
     -- flags, smoke and what flies: each call that draws one of them (another module's own routine may
     -- be there already: it stays the one called)
@@ -4481,17 +4480,17 @@ local function install()
         wrap(pic + 0x19, 7)
         wrap(pic + 0x2F, 5)
         wrap(pic + 0x42, 4)
-        -- the small flags (gm 0xBD) on buildings and siege engines
-        local pe = 0x400000 + u32(0x40003C)
-        local from, to = 0x401000, 0x401000 + u32(pe + 0x1C)
+        -- the small flags (gm 0xBD) on buildings and siege engines: the calls on the same picture
+        -- object as renderMap's (+0x15; one other call pushes 0xBD to another object)
+        local flags, renderer = "68 BD 00 00 00 B9 ? ? ? ? E8", u32(pic + 0x15)
+        local a = core.AOBScan(flags)
         for _ = 1, 64 do
-          local ok2, a = pcall(core.scanForAOB, "68 BD 00 00 00 B9 ? ? ? ? E8", from, to)
-          if not ok2 or not a or a == 0 then break end
-          wrap(a + 10, 4)
-          from = a + 15
+          if not a or a == 0 then break end
+          if u32(a + 6) == renderer then wrap(a + 10, 4) end
+          a = core.scanForAOB(flags, a + 15)
         end
       end)
-      if not ok then log(WARNING, "Map Weather: flags and what flies are lit as the ground: " .. tostring(err)) end
+      if not ok then log(ERROR, "Map Weather: flags and what flies are lit as the ground: " .. tostring(err)) end
     end
     -- the pictures drawn over a building with a height map, its worker's
     if maps then
@@ -4509,11 +4508,12 @@ local function install()
           core.writeCode(c[1], { 0xE8, core.itob(core.getRelativeAddress(c[1], code + c[2], -5)) })
         end
       end)
-      if not ok then log(WARNING, "Map Weather: workers in workshops are lit as the ground: " .. tostring(err)) end
+      if not ok then log(ERROR, "Map Weather: workers in workshops are lit as the ground: " .. tostring(err)) end
     end
   end
-  -- flags stream to the side the wind blows to (mirrored round their pole, wind from the right)
-  do
+  -- `flags = "wind"`: flags stream to the side the wind blows to (mirrored round their pole, wind
+  -- from the right)
+  if W.flags == "wind" then
     local ok, err = pcall(function()
       local rg = scan("renderGM")
       local function at(o, b)
@@ -4535,7 +4535,7 @@ local function install()
       local code = assemble(templates.flagFlip)
       core.writeCode(rg + 0x5C, { 0xE9, core.itob(core.getRelativeAddress(rg + 0x5C, code, -5)) })
     end)
-    if not ok then log(WARNING, "Map Weather: flags keep their side: " .. tostring(err)) end
+    if not ok then log(ERROR, "Map Weather: flags keep their side: " .. tostring(err)) end
   end
   if W.lens then
     values.LENS_RESOLVE = assemble(templates.lensResolve)
@@ -4591,7 +4591,7 @@ local function install()
       values.BUTTON = 1
       values.SCREEN_GAME = 1
     else
-      log(WARNING, "Map Weather: no night button in a match: " .. tostring(err))
+      log(ERROR, "Map Weather: no night button in a match: " .. tostring(err))
     end
   end
   local okEd, errEd = pcall(function()
@@ -4727,7 +4727,7 @@ function M:enable(config)
   -- dusk and dawn: a share of a third of the day each (0: at once)
   experimental.turn = math.max(1, number("night_transition", 0, 100, 25) / 100 * (experimental.every - experimental.length) / 3)
   experimental.torches = math.floor(number("night_torches", 1, 20, 5))
-  experimental.button = not (type(e) == "table" and e.night_button == false)
+  experimental.button = type(e) == "table" and e.night_button == true
   experimental.mini = number("night_minimap", 0, 60, 30) / 100
 end
 

@@ -107,8 +107,9 @@ Without a plugin weather it patches nothing.
 - A state's `layers` weighs the named layers: their share of new particles and their opacity,
   cross-faded like the rest, so a state can turn rain into hail. Without `layers` every layer
   counts fully except `optIn` ones; with it, named layers it leaves out are 0 and unnamed ones 1.
-- Flags stream to the side the weather's wind blows to: with the wind from the right they are drawn
-  mirrored round their pole (the pole stays where it is). Without a weather they stay as in the game.
+- With `flags = "wind"` flags stream to the side the weather's wind blows to: with the wind from the
+  right they are drawn mirrored round their pole (the pole stays where it is). With `"game"` (the
+  default) and without a weather they stay as in the game.
 - `trees` raises the game's own wind, which trees and flags sway by (and which starts the game's
   wind sound): of its 40 steps of still, sway and strong, that share turns strong, and from 0.5
   the still ones sway. At 0 the game's table is back. It drives only animations and that sound.
@@ -152,7 +153,7 @@ Without a plugin weather it patches nothing.
   dark the night gets"); the day and night sounds fade with it. Zoomed out past 100 % (a zoom module)
   all lights fade too, down to none at 60 %. Saves keep the time (Map Extensions).
   The map editor's check box shows the full night.
-- The night button (setting "Night button in the match", on by default) sits at the top right of a
+- The night button (setting "Night button in the match", off by default) sits at the top right of a
   match's map area, above Extreme's powers bar: a medal with the moon while the night is on for this
   match, the sun while it is off. A click switches it (eased over 1.5 s; the time of day runs on);
   under the mouse a line beside it tells when the next dusk or dawn comes. A new match starts as the
@@ -163,7 +164,8 @@ Without a plugin weather it patches nothing.
   leaves it alone), with less blue taken away than red, at the night's own pace (dusk, dawn, the
   button). Only the map picture: the dots of units and animals and the view's frame are drawn after it
   and stay bright, and the little pictures of saved maps stay as they are.
-- Night is experimental: in a match with the module's setting "Night" on (off by default) or its button clicked, and in
+- Night is experimental and set up only with the setting "Night" or "Night button in the match" on:
+  in a match with the module's setting "Night" on (off by default) or its button clicked, and in
   the map editor while the test panel's "Night" check box is on (with or without a weather), the map
   picture is darkened toward a blue tint, drawn over every other effect but lightning. Light keeps
   it bright in a warm tint, flickering like fire: a torch at the chest of some units: one in every
@@ -454,6 +456,8 @@ value between the two; a single number works too.
   timing = "real",                 -- "real" or "game": the states' clock (above)
   pause = "run",                   -- "run" or "wait": the weather in a paused game (above)
   newGame = "fade",                -- "fade" or "fresh": how a new game starts the weather (above)
+  flags = "game",                  -- "game" or "wind": flags as the game draws them or streaming
+                                   -- with the wind (above)
 }
 ```
 
@@ -526,7 +530,7 @@ says mass (unit type 33 in state 2).
 - A pixel: 0 = nothing, 1 = flat at the height it stands on, else ((height - lowest) / 4 + 1) x 4 + facing
   (0 round, 1 lower left, 2 lower right, 3 the view).
 
-- The last six fields choose between two ways of the same system; each defaults to the first
+- The last seven fields choose between two ways of the same system; each defaults to the first
   value, so a weather that sets none of them is drawn and timed as Map Weather 1.0.0 drew it.
   `draw = "screen"`, `blend = "dither"`, `timing = "game"`, `pause = "wait"`, `windTurn =
   "round"` and `newGame = "fresh"` give the weather of Map Weather 1.0.1 to 1.0.3. Every other

@@ -24,7 +24,7 @@ options:
   display: UCP2Switch
   contents:
     type: boolean
-    value: true
+    value: false
   header: '{{night_button}}'
   text: '{{night_button_tooltip}}'
   category: ['{{qol}}', '{{cat_display_camera}}']
