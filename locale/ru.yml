@@ -3,8 +3,6 @@ lens_drops: 'Капли воды на линзе (экспериментальн
 lens_drops_tooltip: 'Дождь оставляет капли, стекающие по экрану, как по линзе камеры. Экспериментально.'
 qol: Удобство игры
 cat_display_camera: Изображение и камера
-lens_drops: 'Water drops on the lens (experimental)'
-lens_drops_tooltip: 'Rain leaves drops that run down the screen, as on a camera lens. Experimental.'
 night: 'Night (experimental)'
 night_tooltip: 'Darkens the map toward blue. Only around units (torches), fires, braziers and burning arrows it stays bright, in a warm light. Crickets instead of birds where the texture pack has them. Experimental; needs a game restart.'
 night_button: 'Night button in the match'

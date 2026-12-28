@@ -3,8 +3,6 @@ lens_drops: 'Vízcseppek a lencsén (kísérleti)'
 lens_drops_tooltip: 'Az eső cseppeket hagy, amelyek végigfolynak a képernyőn, mint egy kameralencsén. Kísérleti.'
 qol: Kényelmi funkciók
 cat_display_camera: Megjelenítés és kamera
-lens_drops: 'Water drops on the lens (experimental)'
-lens_drops_tooltip: 'Rain leaves drops that run down the screen, as on a camera lens. Experimental.'
 night: 'Night (experimental)'
 night_tooltip: 'Darkens the map toward blue. Only around units (torches), fires, braziers and burning arrows it stays bright, in a warm light. Crickets instead of birds where the texture pack has them. Experimental; needs a game restart.'
 night_button: 'Night button in the match'
