@@ -240,7 +240,7 @@ if MAPDRAW > 0
 end if
   cmp dword [D_RESET], 0
   je fr_noreset
-  mov edi, PARTS
+  mov edi, [PBASE]
   mov ecx, PARTS_DW
   xor eax, eax
   cld
@@ -272,7 +272,7 @@ fr_edit:
   je fr_ret
   cmp dword [D_RESET], 0
   je fr_edreset
-  mov edi, PARTS
+  mov edi, [PBASE]
   mov ecx, PARTS_DW
   xor eax, eax
   cld
@@ -285,8 +285,9 @@ end if
 fr_ret:
   ret
 ; The map editor and the matches each keep their own data block and particles: the first frame in
-; the editor and the first one back in a match swap them (and step swaps the lua side), so a match
-; goes on from the last match as if the editor had not been opened.
+; the editor and the first one back in a match swap the data block and the particles' buffer (and
+; step swaps the lua side), so a match goes on from the last match as if the editor had not been
+; opened. The tick period the game's scheduler stores stays the current one.
 fr_toeditor:
   call fr_swap
   mov dword [D_ON], 2
@@ -299,25 +300,23 @@ fr_other:
   call fr_swap
   jmp fr_go
 fr_swap:
+  push dword [D_TICK]
+  cld
   mov esi, WDATA
+  mov edi, SWAP_D
+  mov ecx, DATA_DW
+  rep movsd
+  mov esi, SAVE_D
+  mov edi, WDATA
+  mov ecx, DATA_DW
+  rep movsd
+  mov esi, SWAP_D
   mov edi, SAVE_D
   mov ecx, DATA_DW
-  call fr_xchg
-  mov esi, PARTS
-  mov edi, SAVE_PARTS
-  mov ecx, PARTS_DW
-  call fr_xchg
+  rep movsd
+  pop dword [D_TICK]
+  xor dword [PBASE], PARTS xor SAVE_PARTS
   inc dword [SWAPS]
-  ret
-fr_xchg:
-  mov eax, [esi]
-  mov edx, [edi]
-  mov [esi], edx
-  mov [edi], eax
-  add esi, 4
-  add edi, 4
-  dec ecx
-  jnz fr_xchg
   ret
 ]]
 
@@ -702,7 +701,7 @@ end if
   mov [D_SHY], eax
   add [D_OY], eax
 pt_vdone:
-  mov esi, PARTS
+  mov esi, [PBASE]
   mov [D_LAST], esi
   mov eax, [D_AEND]
   cmp eax, [D_CEND]

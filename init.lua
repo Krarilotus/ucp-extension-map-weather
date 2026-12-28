@@ -1105,10 +1105,11 @@ local turnSheets  -- moves the sheets with a map turn (defined with the map's or
 
 local function step()
   -- the map editor and the matches each have their own weather: T.frame swapped the data block and
-  -- the particles, here the random numbers and S (A.other holds the one put aside)
+  -- the particles, here the random numbers, the speed and S (A.other holds the one put aside)
   if u32(A.swaps) % 2 ~= (A.swapsSeen or 0) % 2 then
-    local other = A.other or { rng = 0x2545F491, S = {} }
+    local other = A.other or { rng = 0x2545F491, S = {}, speed = { 0, 1 } }
     rng, other.rng = other.rng, rng
+    other.speed, lastSpeed, lastFactor = { lastSpeed, lastFactor }, other.speed[1], other.speed[2]
     local live = {}
     for k, v in pairs(S) do live[k] = v end
     for k in pairs(live) do S[k] = nil end
@@ -1347,7 +1348,7 @@ local function step()
   if size < 1 then size = 1 end
   -- layers with depth show fewer particles lower on the screen: more are spawned to keep the mean
   local active = math.min(count, math.floor(c.density * vary * count * (W.depthBoost or 1) / (size * size) + 0.5))
-  w32(D + OFF.AEND, PARTS + active * templates.PART_SIZE)
+  w32(D + OFF.AEND, u32(A.pbase) + active * templates.PART_SIZE)
   w32(D + OFF.SPEED, fix(c.speed))
   w32(D + OFF.SIZE, fix(c.size))
   local wind = c.wind * (dir + shift)
@@ -4027,6 +4028,7 @@ local function install()
     PARTS = PARTS, PARTS_DW = W.max * templates.PART_SIZE // 4, SINE = sine, PAD = pad,
     WDATA = D, DATA_DW = templates.DATA_SIZE // 4, SAVE_D = core.allocate(templates.DATA_SIZE, true),
     SAVE_PARTS = core.allocate(W.max * templates.PART_SIZE, true), SWAPS = core.allocate(4, true),
+    SWAP_D = core.allocate(templates.DATA_SIZE, true), PBASE = core.allocate(4, true),
     LAYER_SIZE = templates.LAYER_SIZE, MASK_MAX = templates.MASK_MAX, LIFE = templates.LIFE,
     CORE = corePixel, STORM = W.storm and 1 or 0, X565 = xk, X555 = xk + 0x100,
     NSHEETS = 0, LIGHTNING = W.flash and 1 or 0, DRAW_SHEETS = 0, DRAW_FLASH = 0,
@@ -4685,7 +4687,8 @@ local function install()
   if screen and values.SCREEN_GAME > 0 then render:addScreenLayer(screen) else A.editorLayer = screen end
   w32(D + OFF.ON, 1)
   -- the map editor's data block starts as the match's does now (T.frame)
-  A.swaps = values.SWAPS
+  A.swaps, A.pbase = values.SWAPS, values.PBASE
+  w32(values.PBASE, PARTS)
   core.copyMemory(values.SAVE_D, D, templates.DATA_SIZE)
 end
 
