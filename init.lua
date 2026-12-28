@@ -4483,7 +4483,7 @@ local function install()
         -- the small flags (gm 0xBD) on buildings and siege engines: the calls on the same picture
         -- object as renderMap's (+0x15; one other call pushes 0xBD to another object)
         local flags, renderer = "68 BD 00 00 00 B9 ? ? ? ? E8", u32(pic + 0x15)
-        local a = core.AOBScan(flags)
+        local a = core.scanForAOB(flags)
         for _ = 1, 64 do
           if not a or a == 0 then break end
           if u32(a + 6) == renderer then wrap(a + 10, 4) end
