@@ -1,12 +1,12 @@
 tags.graphics: Graphics
 lens_drops: 'Water drops on the lens (experimental)'
-lens_drops_tooltip: 'Rain leaves drops that run down the screen, as on a camera lens. Experimental.'
+lens_drops_tooltip: 'Needs an active texture pack with weather. Rain leaves drops that run down the screen, as on a camera lens. Experimental.'
 qol: Quality of Life
 cat_display_camera: Display and camera
 night: 'Night (experimental)'
-night_tooltip: 'Darkens the map toward blue. Only around units (torches), fires, braziers and burning arrows it stays bright, in a warm light. Crickets instead of birds where the texture pack has them. Experimental; needs a game restart.'
+night_tooltip: 'Needs an active texture pack with weather. Darkens the map toward blue. Only around units (torches), fires, braziers and burning arrows it stays bright, in a warm light. Crickets instead of birds where the texture pack has them. Experimental; needs a game restart.'
 night_button: 'Night button in the match'
-night_button_tooltip: 'A small button at the top right of a match, with the moon or the sun on it. A click turns the night on or off for this match only; every new match starts as "Night" is set here. Saves keep the choice. Only you see it, in multiplayer too. Needs a game restart.'
+night_button_tooltip: 'Needs an active texture pack with weather. A small button at the top right of a match, with the moon or the sun on it. A click turns the night on or off for this match only; every new match starts as "Night" is set here. Saves keep the choice. Only you see it, in multiplayer too. Needs a game restart.'
 night_cycle: 'Nights come and go'
 night_cycle_tooltip: 'On: mostly daylight, with a short night now and then. It falls and lifts slowly, and it waits up to 3 minutes while an enemy army is on its way to you. A game starts in the morning. Off: always night. Needs "Night" on and a game restart.'
 night_every: 'Minutes from one night to the next'
