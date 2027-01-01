@@ -1,1 +1,23 @@
 tags.graphics: Graphismes
+lens_drops: 'Gouttes d''eau sur l''objectif (expérimental)'
+lens_drops_tooltip: 'Nécessite un pack de textures actif avec météo. La pluie laisse des gouttes qui coulent sur l''écran, comme sur l''objectif d''une caméra. Expérimental.'
+qol: Qualité de vie
+cat_display_camera: Affichage et caméra
+night: 'Nuit (expérimental)'
+night_tooltip: 'Nécessite un pack de textures actif avec météo. Assombrit la carte vers le bleu. Seules les zones autour des unités (torches), des feux, des braseros et des flèches enflammées restent éclairées d''une lumière chaude. Grillons au lieu des oiseaux si le pack de textures en dispose. Expérimental ; nécessite un redémarrage du jeu.'
+night_button: 'Bouton de nuit en partie'
+night_button_tooltip: 'Nécessite un pack de textures actif avec météo. Un petit bouton en haut à droite pendant la partie, avec une lune ou un soleil. Un clic active ou désactive la nuit pour cette partie uniquement ; chaque nouvelle partie commence selon le réglage de « Nuit » ici. Les sauvegardes conservent ce choix. Vous seul le voyez, même en multijoueur. Nécessite un redémarrage du jeu.'
+night_cycle: 'Alternance jour et nuit'
+night_cycle_tooltip: 'Activé : surtout du jour, avec une courte nuit de temps en temps. Elle tombe et se lève lentement, et attend jusqu''à 3 minutes lorsqu''une armée ennemie marche vers vous. Une partie commence le matin. Désactivé : toujours la nuit. Nécessite « Nuit » activé et un redémarrage du jeu.'
+night_every: 'Minutes d''une nuit à la suivante'
+night_every_tooltip: 'Jour et nuit réunis, à vitesse de jeu normale (50). Les parties plus rapides amènent la nuit plus tôt, au plus 2,5 fois plus vite. Il y a toujours au moins autant de jour que de nuit.'
+night_length: 'Durée d''une nuit (minutes)'
+night_length_tooltip: 'Combien de temps il fait totalement nuit, à vitesse de jeu normale (50). Le crépuscule et l''aube s''y ajoutent, pris sur le jour.'
+night_transition: 'Durée du crépuscule et de l''aube (%)'
+night_transition_tooltip: '100 : le crépuscule prend tout le dernier tiers du jour et l''aube tout le premier tiers. 50 : la moitié d''un tiers chacun. 0 : le jour et la nuit basculent d''un coup. Le jour est le temps entre deux nuits.'
+night_strength: 'Obscurité de la nuit (%)'
+night_strength_tooltip: '100 correspond au rendu complet du pack de textures ; une valeur plus basse garde la carte plus lisible.'
+night_minimap: 'Assombrir la minicarte la nuit (%)'
+night_minimap_tooltip: 'La carte dans la minicarte devient un peu plus sombre et bleutée la nuit, au même rythme que la nuit. Les points des troupes restent lumineux. 0 laisse la minicarte telle quelle.'
+night_torches: 'Une torche pour tant de personnes'
+night_torches_tooltip: 'Un soldat ou ouvrier sur ce nombre porte une torche la nuit, et chaque petit groupe en a au moins une. 1 : tout le monde. Moins de torches soulage aussi l''ordinateur. Les esclaves, les lanceurs de feu, les personnes en feu et les engins de siège occupés éclairent toujours ; les cavaliers jamais.'

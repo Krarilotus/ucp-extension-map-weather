@@ -1,0 +1,111 @@
+meta:
+  version: 1.0.0
+options:
+- url: map-weather.experimental.lens_drops
+  name: map-weather-experimental-lens-drops
+  display: UCP2Switch
+  contents:
+    type: boolean
+    value: false
+  header: '{{lens_drops}}'
+  text: '{{lens_drops_tooltip}}'
+  category: ['{{qol}}', '{{cat_display_camera}}']
+- url: map-weather.experimental.night
+  name: map-weather-experimental-night
+  display: UCP2Switch
+  contents:
+    type: boolean
+    value: false
+  header: '{{night}}'
+  text: '{{night_tooltip}}'
+  category: ['{{qol}}', '{{cat_display_camera}}']
+- url: map-weather.experimental.night_button
+  name: map-weather-experimental-night-button
+  display: UCP2Switch
+  contents:
+    type: boolean
+    value: false
+  header: '{{night_button}}'
+  text: '{{night_button_tooltip}}'
+  category: ['{{qol}}', '{{cat_display_camera}}']
+- url: map-weather.experimental.night_cycle
+  name: map-weather-experimental-night-cycle
+  display: UCP2Switch
+  contents:
+    type: boolean
+    value: true
+  header: '{{night_cycle}}'
+  text: '{{night_cycle_tooltip}}'
+  category: ['{{qol}}', '{{cat_display_camera}}']
+- url: map-weather.experimental.night_every
+  name: map-weather-experimental-night-every
+  display: Number
+  contents:
+    type: integer
+    value: 20
+    min: 5
+    max: 60
+    step: 5
+  header: '{{night_every}}'
+  text: '{{night_every_tooltip}}'
+  category: ['{{qol}}', '{{cat_display_camera}}']
+- url: map-weather.experimental.night_length
+  name: map-weather-experimental-night-length
+  display: Number
+  contents:
+    type: integer
+    value: 4
+    min: 1
+    max: 30
+    step: 1
+  header: '{{night_length}}'
+  text: '{{night_length_tooltip}}'
+  category: ['{{qol}}', '{{cat_display_camera}}']
+- url: map-weather.experimental.night_transition
+  name: map-weather-experimental-night-transition
+  display: Number
+  contents:
+    type: integer
+    value: 25
+    min: 0
+    max: 100
+    step: 5
+  header: '{{night_transition}}'
+  text: '{{night_transition_tooltip}}'
+  category: ['{{qol}}', '{{cat_display_camera}}']
+- url: map-weather.experimental.night_strength
+  name: map-weather-experimental-night-strength
+  display: Number
+  contents:
+    type: integer
+    value: 100
+    min: 20
+    max: 100
+    step: 5
+  header: '{{night_strength}}'
+  text: '{{night_strength_tooltip}}'
+  category: ['{{qol}}', '{{cat_display_camera}}']
+- url: map-weather.experimental.night_minimap
+  name: map-weather-experimental-night-minimap
+  display: Number
+  contents:
+    type: integer
+    value: 30
+    min: 0
+    max: 60
+    step: 5
+  header: '{{night_minimap}}'
+  text: '{{night_minimap_tooltip}}'
+  category: ['{{qol}}', '{{cat_display_camera}}']
+- url: map-weather.experimental.night_torches
+  name: map-weather-experimental-night-torches
+  display: Number
+  contents:
+    type: integer
+    value: 5
+    min: 1
+    max: 20
+    step: 1
+  header: '{{night_torches}}'
+  text: '{{night_torches_tooltip}}'
+  category: ['{{qol}}', '{{cat_display_camera}}']

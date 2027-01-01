@@ -1,1 +1,23 @@
 tags.graphics: Grafika
+lens_drops: 'Vízcseppek a lencsén (kísérleti)'
+lens_drops_tooltip: 'Aktív, időjárást tartalmazó textúracsomagot igényel. Az eső cseppeket hagy, amelyek végigfolynak a képernyőn, mint egy kameralencsén. Kísérleti.'
+qol: Kényelmi funkciók
+cat_display_camera: Megjelenítés és kamera
+night: 'Éjszaka (kísérleti)'
+night_tooltip: 'Aktív, időjárást tartalmazó textúracsomagot igényel. Kékesen elsötétíti a térképet. Csak az egységek (fáklyák), tüzek, parázstartók és égő nyilak körül marad világos, meleg fénnyel. Tücskök madarak helyett, ha a textúracsomag tartalmazza őket. Kísérleti; a játék újraindítását igényli.'
+night_button: 'Éjszaka gomb a meccsben'
+night_button_tooltip: 'Aktív, időjárást tartalmazó textúracsomagot igényel. Egy kis gomb a meccs jobb felső sarkában, rajta holddal vagy nappal. Egy kattintás csak erre a meccsre kapcsolja be vagy ki az éjszakát; minden új meccs úgy indul, ahogy az „Éjszaka” itt be van állítva. A mentések megjegyzik a választást. Csak te látod, többjátékos módban is. A játék újraindítását igényli.'
+night_cycle: 'Nappalok és éjszakák váltakozása'
+night_cycle_tooltip: 'Be: többnyire nappali fény, időnként egy rövid éjszakával. Lassan sötétedik és világosodik, és legfeljebb 3 percet vár, amíg egy ellenséges sereg feléd tart. A játék reggel indul. Ki: mindig éjszaka. Az „Éjszaka” bekapcsolását és a játék újraindítását igényli.'
+night_every: 'Percek két éjszaka között'
+night_every_tooltip: 'Nappal és éjszaka együtt, normál játéksebességen (50). Gyorsabb játékban hamarabb jön az éjszaka, legfeljebb 2,5-szer gyorsabban. Mindig legalább annyi nappal van, mint éjszaka.'
+night_length: 'Egy éjszaka hossza (perc)'
+night_length_tooltip: 'Meddig marad teljesen sötét, normál játéksebességen (50). Az alkonyat és a hajnal ezen felül jön, a nappalból.'
+night_transition: 'Alkonyat és hajnal hossza (%)'
+night_transition_tooltip: '100: az alkonyat a nappal teljes utolsó harmadát, a hajnal az egész első harmadát teszi ki. 50: egy-egy harmad felét. 0: a nappal és az éjszaka azonnal vált. A nappal a két éjszaka közötti idő.'
+night_strength: 'Mennyire legyen sötét az éjszaka (%)'
+night_strength_tooltip: 'A 100 a textúracsomag teljes kinézete; kisebb értékkel a térkép könnyebben olvasható marad.'
+night_minimap: 'Minitérkép sötétítése éjszaka (%)'
+night_minimap_tooltip: 'A minitérképen a térkép éjszaka kissé sötétebb és kékesebb lesz, az éjszakával azonos ütemben. A csapatok pontjai világosak maradnak. A 0 változatlanul hagyja a minitérképet.'
+night_torches: 'Egy fáklya ennyi emberenként'
+night_torches_tooltip: 'Ennyi katonából és munkásból egy visz fáklyát éjszaka, és minden kis csoportban van legalább egy. 1: mindenki. Kevesebb fáklya a számítógépet is kíméli. A rabszolgák, tűzdobók, égő emberek és kiszolgált ostromgépek mindig világítanak; a lovasok soha.'

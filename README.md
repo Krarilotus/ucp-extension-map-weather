@@ -16,12 +16,14 @@ Without a plugin weather it patches nothing.
     is drawn so it shows as at 100 %).
   - `"screen"`: a Map Render screen layer, on the map area of the screen after a zoom module
     resampled the picture (so over what other modules draw on the map picture), at their screen
-    size, so they cost one screen at every zoom. A zoom change moves them away from or toward
-    its point, like flying through them.
-- Either way the particles follow Map Render's `zoom`: zoomed in, the world is bigger and so are
+    size, so they cost one screen at every zoom and look alike at every zoom: they grow by a tenth
+    for each 100 % the view is zoomed in past 100 %, no more. Streaks (rain) are drawn wider and
+    stronger here, as no zoom enlarges them. A zoom change moves them away from or toward its
+    point, like flying through them.
+- With `"map"` the particles follow Map Render's `zoom`: zoomed in, the world is bigger and so are
   the particles, and fewer of them fall; at 100 % and zoomed out they keep their size and number.
 - Sheets, lightning, lens drops, smoke and heat shimmer are always drawn in the screen layer.
-  Only the map editor's test panel takes input.
+  Only the map editor's test panel and a match's night button take input.
 - The particles are blended in 32 strengths (`blend = "plain"`, the default) or in 256 strengths
   with an ordered 4 x 4 dither (`"dither"`), so faint edges fade out smoothly in the game's 16-bit
   colours instead of being cut off. Sheets, lightning and smoke always use the dithered blend.
@@ -63,6 +65,9 @@ Without a plugin weather it patches nothing.
 - A sheet without `terrain` reads its texture once for all screen rows on the same texture row,
   and every other pixel where a texel is two or more pixels wide; a terrain sheet builds its field strip
   once every two rows (once every four pixels across) and multiplies it in sixteen pixels at a time.
+  All sheets draw the same 16 screen rows before any goes on to the next ones, so the picture is read
+  from the processor's cache, not from memory, for every sheet after the first. Sheets fading below
+  about 1.5 % are left out. Rows are blended with AVX2 where the processor has it, else with SSE2.
 - Sheets and lightning are drawn over the particles.
 - Sheets are drawn in their listed order and cover the map area: a texture that tiles the map,
   moved by the wind and its own drift at the particles' speed.
@@ -70,7 +75,8 @@ Without a plugin weather it patches nothing.
   scrolls, like a layer above it. When the map turns, each sheet moves so the map spot in the
   screen's middle keeps the same patch of its texture (on that very frame), so fog and clouds
   stay over the same place; the pattern itself is not turned. With `zoom` it fades in or out with Map Render's `zoom` (the
-  game's zoomed-out view without a zoom module counts as 0.5).
+  game's zoomed-out view without a zoom module counts as 0.5; a zoom module's zoom already counts
+  it).
 - A sheet that fades out zooming in (`zoom` with the second value larger) is a layer above the
   map the view sinks through: on screen it is zoom / (1 - zoom / z) large, z a tenth past the
   zoom where it is gone, so zooming in it swells and fades around the point the view zooms to,
@@ -101,6 +107,9 @@ Without a plugin weather it patches nothing.
 - A state's `layers` weighs the named layers: their share of new particles and their opacity,
   cross-faded like the rest, so a state can turn rain into hail. Without `layers` every layer
   counts fully except `optIn` ones; with it, named layers it leaves out are 0 and unnamed ones 1.
+- With `flags = "wind"` flags stream to the side the weather's wind blows to: with the wind from the
+  right they are drawn mirrored round their pole (the pole stays where it is). With `"game"` (the
+  default) and without a weather they stay as in the game.
 - `trees` raises the game's own wind, which trees and flags sway by (and which starts the game's
   wind sound): of its 40 steps of still, sway and strong, that share turns strong, and from 0.5
   the still ones sway. At 0 the game's table is back. It drives only animations and that sound.
@@ -114,23 +123,130 @@ Without a plugin weather it patches nothing.
   fire and its puffs, as tall as they rise in their life) as thickly as a one-tile fire's,
   `rate` x 1.35 puffs a second at its size; a bigger fire's up to 30 % thicker, and a huge
   fire's at least 0.3 x the square root of its tiles times a one-tile fire's, so a single
-  burning building does not take nearly all the puffs. Only fires on or near the screen share the puffs
+  burning building does not take nearly all the puffs. A fire's smoke starts thin (15 % of its full thickness) and
+  thickens over its first minute of game time, so a short fire stays see-through. Only flames with
+  fuel smoke: a building or a pitch ditch on their tile or next to it; flames left once the
+  building is gone die down without new smoke. Only fires on or near the screen share the puffs
   (`max`); one that scrolls into view gets its column at once. A fire wider than about 10
   tiles smokes from each 8 x 8 tile patch on its own, with the whole fire's big, tall puffs. The smoke stays see-through: from how
   deep a fire's puffs overlap, each puff is made as opaque as makes the column 1.3 x `alpha` thick (15 %
   less for small fires), at most 0.6 a puff.
-  The smoke builds up while a fire burns: over its first 45 s of game time its puffs live from
-  0.74 to 1 times as long and grow thicker. When all fires together want more puffs than `max`,
+  The smoke builds up while a fire burns: over its first 60 s of game time its puffs live from
+  0.6 to 1 times as long and grow thicker. When all fires together want more puffs than `max`,
   each gets that share and makes up for it with thicker puffs. When the
   map turns, each puff moves with the tile it rose from. Puffs rise, drift with the wind, grow 3 to 4 times and
   fade in and out in game time (the game's ticks a second / 50), and are drawn under the
   particles and sheets: the `sprite` picture (its colours and transparency, shrunk to each
   puff's size when the weather is set) or a soft disc of `color`.
 - Zooming moves the particles away from the zoom's point (Map Render's `anchorX`/`anchorY`,
-  else the middle) by the zoom's change, like flying through them, and they grow with the
-  zoom; zooming out, 1 - f x f of them start anew anywhere so the edges fill, and zooming in,
+  else the middle) by the zoom's change, like flying through them (with `draw = "map"` they grow
+  with the zoom too); zooming out, 1 - f x f of them start anew anywhere so the edges fill, and zooming in,
   those pushed off the screen start anew anywhere (fading in), so none pile up at an edge.
-- Lens drops (`lens`) land on the screen while a state with `lens` is on, `rate` x its strength
+- Nights come and go (setting "Nights come and go", on by default; off: always night): every 20
+  minutes one, dark for 4 (settings). Dusk is the end of the day before it and dawn the start of the
+  day after it, each a share (setting "Length of dusk and dawn", 25 %) of a third of the day: with
+  16 minutes of day, 100 % is 5:20 each, 50 % is 2:40, 0 a change at once. A game starts just after
+  dawn. Its
+  time runs with the square root of the game speed / 50 (0.4 to 2.5 x) and waits while the game is
+  paused. Dusk waits while an AI army is on its way to the player and a minute longer, 3 minutes at
+  most. The tints, the greying and the lit windows go a share of the way (`NIGHT.level` x "How
+  dark the night gets"); the day and night sounds fade with it. Zoomed out past 100 % (a zoom module)
+  all lights fade too, down to none at 60 %. Saves keep the time (Map Extensions).
+  The map editor's check box shows the full night.
+- The night button (setting "Night button in the match", off by default) sits at the top right of a
+  match's map area, above Extreme's powers bar: a medal with the moon while the night is on for this
+  match, the sun while it is off. A click switches it (eased over 1.5 s; the time of day runs on);
+  under the mouse a line beside it tells when the next dusk or dawn comes. A new match starts as the
+  setting "Night" says, a save keeps what was clicked. It is drawn and takes clicks only on a match's
+  own screens with no dialog open, and hides with Tab like the game's menu. Nothing of it is sent in
+  multiplayer.
+- The minimap gets darker at night too (setting "Darken the minimap at night (%)", 30 by default, 0
+  leaves it alone), with less blue taken away than red, at the night's own pace (dusk, dawn, the
+  button). Only the map picture: the dots of units and animals and the view's frame are drawn after it
+  and stay bright, and the little pictures of saved maps stay as they are.
+- Night is experimental and set up only with the setting "Night" or "Night button in the match" on:
+  in a match with the module's setting "Night" on (off by default) or its button clicked, and in
+  the map editor while the test panel's "Night" check box is on (with or without a weather), the map
+  picture is darkened toward a blue tint, drawn over every other effect but lightning. Light keeps
+  it bright in a warm tint, flickering like fire: a torch at the chest of some units: one in every
+  five soldiers and workers (setting "One torch for every so many people", 1 to 20) and one more of each group
+  that has none of those, so a lone worker has one and a troop a few; it comes up and goes out over
+  half a second. Slaves and other fire units always have one (slaves a bigger one), siege engines
+  while they are manned, and a burning man or animal gives the most. None for riders, animals and
+  assassins, nor for units not drawn (vanished in a gatehouse, or inside a building). Who has none is
+  lit by what is near. Someone dying loses their light at once, a body burning down only fades. Also every fire, the campfire before a keep, braziers (always fully lit themselves), burning arrows and burning ballista bolts (a flying one glows itself and
+  lights the ground below it more the lower it flies; a landed one starts a fire). A building has only
+  the lights of its height map (below); one without a map has none.
+  Away from light the picture is greyed toward its luminance (`desaturate`) and tinted; bright fire
+  colours (embers, flames, braziers, a burning arrow) keep their own colour near real flames. Light is gathered in
+  maps of a cell each 8 x 8 pixels, each light's disc ((1 - q)^2 / (1 + 2 q), q = (distance / radius)^2: soft from the middle out)
+  a flat oval, the way the ground lies in the view. A light up on a structure (a unit on a wall or
+  tower, a brazier on a wall: 24 world px or more over its ground) goes on the top map only (three
+  quarters of its radius, lighting the structure's top around it) and nothing on the ground below.
+  Heights go to 767 (a lookout tower's top is 296): the game's lift table ends at 255 and is carried
+  on (`LIFTX`). Other lights:
+  - the ground map at the light's own place, cut by 16
+    rays from the light over the tiles' live heights (walls on them included) and the tall pieces
+    the game last drew on them (a building's, 24 px or more over its tile; floors, fields and yards
+    are low; not the building the light stands on): past the first tile higher than the light (a
+    wall, a hill, a house; two such tiles that touch at a corner close the gap between them) the ground goes dark, blended between the two nearest rays and fading out
+    up to 1.5 x the squared distance where the ray stopped (soft shadows; the four wall maps below
+  are cut the same way, by walls and hills only, since a building's own walls face its lights);
+  - a light up on a wall stands behind the wall's outer face: where the ground before the wall is higher
+    than under it, it counts from that ground. The rows of a face more than 213 px over its foot
+    (a tag tells no more) stay dark;
+  - four wall maps at its ground place, one per facing: left (toward the view's lower left), right
+    (lower right), round (trees) and toward the view (walls). Each cell takes the light by how the facing turns
+    to it (Lambert, a little wrapped), so a wall or building with the light behind it stays dark,
+    and lights beside it reach only the facing toward them; the side facings only from lights in
+    front of their ground row (fading in over 24 px), so a worker passing behind a tower does not
+    light its base.
+  The game's pictures tag every pixel they draw (its height over its ground, its facing, a hash of
+  its colour): a building's pieces (renderMap draws it a piece per tile, through its own call that
+  hands over the building; the piece's height is kept for its tile, for the rays) by the building's footprint (left of its front corner faces left,
+  right of it faces right; towers and gatehouses round, with no hard change at their corner; its
+  ground the middle row of its footprint all across, the row of its left and right corners, so a
+  light past that row is behind it), a building's low pieces (under 25 rows over their tile:
+  floors, crops) as ground, a tall piece's tile diamond (drawn before by another routine: the
+  structure's foot) as the piece, renderMap's tile pieces of
+  walls facing the view (a wall's picture runs on across its tiles) with the middle row of their
+  diamond as ground all across (so a wall's pieces join without steps), other pictures (trees) round with their own bottom as ground, and a picture
+  drawn through other calls (an overlay or flag on a building, a wall's crenellations) keeps, pixel
+  by pixel, the place and facing of the object's pixel it covers (tagged and still of its colour);
+  its other pixels take those of the first of four pixels under it that is (its bottom row's middle,
+  quarter and three quarters, then 7/8 up its middle), else their own (round), and a low one (under
+  20 rows, the ground's details) none. Each tag is read once (a pixel the next drawn frame does not tag is
+  ground, so no old tag matches its colour by chance). The night reads the picture before the weather is
+  drawn on it, and only after the map was drawn (a zoom module that skips drawing it some frames
+  puts back an older picture, which keeps the last reading; only renderMap's own pictures count as
+  drawing it, not the game's markers drawn after the layers), so rain and haze are darkened with what they cover. Smoke is drawn after the night, over its lights. Pictures under 20 rows (the ground's details) stay ground. A
+  tagged pixel is lit by the wall map of its facing at its ground, by its height against the lights'
+  there (every map cell keeps how high its lights stand over their ground: a unit up on a wall or
+  tower stands that high): none from lights 60 world px or more below it, fading to none 120 below
+  them; a pixel up on a structure also takes the top map where it is drawn (fading in as the lights
+  there stand 16 to 32 world px up), down to the light's feet (4 world px under its torch, then
+  fading out over 20), and only behind the front edge of the structure's top it stands on (per
+  column of the screen, the lowest edge of the tiles at its height: its building's, else the wall
+  tiles about as high), less a parapet of 30 world px (a wall's 20; full from 8 above that, none
+  from just under it: what is drawn lower stands in front, a parapet's or the tower's face toward the view, and
+  faces away; elsewhere its feet's row), so a torch on a tower lights the tower's top, its floor
+  and the inside of its far battlements, not the outside of the near ones nor the face below them; the light heights are blended between cells like the light; the top of a silhouette (nothing drawn 3 rows above it) also takes
+  the ground map there, so a torch behind a wall lights its crest (`rim`; not up on a structure). Everything else (terrain, units) is lit by the ground map. 
+  Raised ground lies flat at its own height, its sides up to 14 rows high as a slope from foot to top:
+  such a pixel takes the ground map's light from where its place would be drawn at the lights' height
+  (full for lights up to 10 world px below it or 16 above, none from 36 below or 80 above), so a slope
+  is lit across its steps. What a building with a height map draws, the ground tiles under it, its overlays, flags and the smoke
+  over it included, is marked as that very building's once it was found the frame before (the tag 0x200, the building's
+  index in MLIT): nothing hidden behind it can take its pixels, nor can they take the ground's light
+  behind it. Stones, arrows and smoke 20 world px or more up in the air take the light of the ground
+  they are over, less the higher they are (none from 72), not of what lies behind them in the view.
+  Sounds with `time = "day"` go quiet then, those with `time = "night"` only play then, and those with
+  `terrain = "marsh"` follow how much marsh lies round the view.
+- The night's cost: what each colour becomes with no light is kept in a table (rebuilt while the night
+  falls or lifts), groups of eight pixels without light, height map or flame take it from there, and
+  walls, trees and rocks are lit eight pixels at a time where any light reaches their rows at all.
+- Lens drops (`lens`) are experimental: they show only with the module's setting "Water drops on
+  the lens" on (off by default). They land on the screen while a state with `lens` is on, `rate` x its strength
   a second, mostly small ones, mostly near the screen's edges (its middle stays clearer); some
   run in from above its top edge. A drop that lands on one already there joins it, which grows.
   The drops are modelled on BigWings' (Martijn Steinrucken) "Heartfelt" rain shader
@@ -204,8 +320,12 @@ value between the two; a single number works too.
         optIn = false,             -- optional: true = only in states whose `layers` name it
         share = 60,                -- how often a particle is in this layer (relative)
         size = { 1, 1.5 },         -- width in pixels (1..16), a random one per particle
-        stretch = 1,               -- height = width x stretch (1..8)
+        stretch = 1,               -- height = width x stretch (1..16)
         slant = 0,                 -- optional: how far a streak leans with the wind (0..2)
+        steady = false,            -- optional: true = storm turbulence and lift leave it alone, so
+                                   -- it falls in straight lines (rain)
+        depth = 0,                 -- optional: share of its particles hidden at the bottom of the
+                                   -- screen, none at the top, so it looks denser far off (0..0.9)
         soft = 0,                  -- 0 = hard edge, 1 = fades from the middle (0..1)
         alpha = 0.7,               -- opacity (0..1)
         color = { 210, 180, 130 }, -- optional: this layer's own colour (else the particles' color)
@@ -233,6 +353,8 @@ value between the two; a single number works too.
       lightning = { 10, 30 },      -- optional: seconds between lightning flashes (1..3600)
       lens = 0.5,                  -- optional: strength of the lens drops (0..1, 0 by default)
       heat = 0.5,                  -- optional: strength of the heat shimmer (0..1, 0 by default)
+      haze = 0.15,                 -- optional: faint fog in the particles' colour over the top of
+                                   -- the screen, fading out 45 % down (0..1, 0 by default)
       trees = 1,                   -- optional: how hard trees and flags sway (0..1, 0 = the game's own)
       layers = { hail = 1, rain = 0.3 },  -- optional: each named layer's weight (0..1)
       shade = 0.5,                 -- optional: sheets with `dark` take that much of it (0..1)
@@ -265,14 +387,30 @@ value between the two; a single number works too.
         "ucp/plugins/myPlugin/weather/thunder2.wav" },
       volume = 0.9,                -- (0..1, 0.9 by default)
       delay = { 0.3, 3 } } },      -- seconds after the flash (0..20, 1)
-  sounds = {                       -- optional, 0 to 4: WAV files (PCM or ADPCM)
+  sounds = {                       -- optional, 0 to 8: WAV files (PCM or ADPCM)
     { name = "rain", file = "ucp/plugins/myPlugin/weather/rain.wav",  -- a path or a list of them
       volume = 0.6,                -- at strength 1 and zoomed in (0..1, 0.6 by default)
       zoom = { 0.5, 1.5 },         -- `far` at the first zoom (out), `near` at the second (in) (0.1..8, 1)
       far = 0.3,                   -- the volume share zoomed out (0..1, 0.3 by default)
-      near = 1 },                  -- the volume share zoomed in (0..1, 1 by default; lower than
+      near = 1,                    -- the volume share zoomed in (0..1, 1 by default; lower than
                                    -- `far` for a sound that is louder zoomed out, like wind)
+      time = "any",                -- optional: "day" = silent at night, "night" = only at night
+      terrain = "any" },           -- optional: "marsh" = as loud as there is marsh round the view
   },
+  night = {                        -- optional: the look of the experimental night
+    dark = { 0.45, 0.5, 0.66 },    -- r, g, b multipliers away from lights (0..2)
+    light = { 1.2, 0.86, 0.5 },    -- r, g, b multipliers at full light (0..2)
+    torch = { radius = 96, strength = 0.62 },    -- a unit's torch (world px, 0..1)
+    slave = { radius = 130, strength = 0.78 },   -- a slave's or other fire unit's
+    engine = { radius = 120, strength = 0.66 },  -- a manned siege engine
+    burning = { radius = 190, strength = 1 },    -- a burning man or animal
+    fire = { radius = 210, strength = 0.95 },    -- every fire
+    brazier = { radius = 150, strength = 0.6 },
+    arrow = { radius = 42, strength = 0.9 },     -- the ground below a burning arrow
+    desaturate = 0.55,             -- how far the dark is greyed (0..1)
+    rim = 0.45,                    -- a silhouette's crest takes this share of the light behind it
+    models = "....depth" },        -- buildings lit from a height map: a file of them or a list of
+                                   -- files (see below)
   smoke = {                        -- optional: smoke over fires
     color = { 30, 28, 27 },        -- r, g, b (without a sprite)
     sprite = "ucp/plugins/myPlugin/weather/smoke.png",  -- optional: a puff picture, PNG or 32-bit TGA,
@@ -318,10 +456,81 @@ value between the two; a single number works too.
   timing = "real",                 -- "real" or "game": the states' clock (above)
   pause = "run",                   -- "run" or "wait": the weather in a paused game (above)
   newGame = "fade",                -- "fade" or "fresh": how a new game starts the weather (above)
+  flags = "game",                  -- "game" or "wind": flags as the game draws them or streaming
+                                   -- with the wind (above)
 }
 ```
 
-- The last six fields choose between two ways of the same system; each defaults to the first
+**Buildings with a height map** (`night.models`). The view's angle is fixed, so a pixel's height
+over the ground gives its place in 3D. A building with such a map is lit by its distance from each
+light and whether it faces it, with walls, hills and other buildings between them keeping the light
+out; a fire on it or at its walls lights it from all sides. Its own flames, lamps and lit windows are
+drawn over the darkened picture and light it and the ground round it. The module finds a building on
+the map by its picture's colours and lights only the pixels that still have them, so what stands in
+front stays as it is; a pack that changes the .gm1 needs new models.
+What the game draws over such a building (its extra pictures, a pack's) takes the light of the pixels
+it covers. So do the game's animations over a building (workers and the like). One that stands clear
+of the picture can have a model of its own instead (the building's type + 256): a surface as large as
+all its frames, with the building's lights on it - the workers in opened-up workshops, a mill's sails
+and its opened-up inside (such a surface's own lights burn only while the game shows it opened up: its
+picture at +0x3C), a siege tent. Goods in an armoury or granary take one even light each, that of the
+floor where they stand.
+
+One file holds all of a pack's models. It is copied to memory as it is, so many models load at once.
+Each model is cut into patches of about 4 x 4 pixels that share a place and a facing; a building's
+light is worked out patch by patch every fourth frame and kept in between, and only for buildings in
+view. All numbers are little-endian; places count from the file's start; every block starts at a
+multiple of 16.
+- Header (32 bytes): `MWDM`, 2 (the version), the number of models, the file's size, the place of the
+  animations' table (dwords), 0s. The models' records of 208 bytes follow.
+- The animations' table: 16 bytes for each building type 0 to 255: where the game's two calls that draw
+  a building's animations can draw at all (words x, y, w, h each; w = 0: none), from the place of the
+  tile they are called for, in the normal view's px. The first call draws the frames at +0x38 to +0x44
+  and +0x5C, the second the one at +0x1C.
+- A record (dwords): +0 the building's type; +4 its look (the word at +0x284 of a building; -1 = any;
+  of a workshop its variation, 0 to 7 with the map's turn taken off or 8 free standing, + 9 opened up,
+  as the game shows it while the worker is inside; with bit 16 the number of the picture it shows, 1 the
+  sheet's first); +8 tiles along a side; +12 its height as a shadow caster; +16 bits: 1 = its lights burn only while
+  the woman or a child of the house is home (always in multiplayer), 2 = a workshop, 4 = an
+  animation's surface (see above), 16 = its look is the picture's number; its lights burn only (and some
+  seconds longer) while 8 = someone is inside, 32 = the second call's animation runs, 64 = one of
+  the first call's does, 128 = a soldier stands on it or in it; the upper 16 bits: from which frame on that of 32 counts; +20 patches / 4; +24 the patches'
+  floats, seven rows (x lower right, y lower left, z up from the ground's back corner, a tile's side
+  being 22.627 and a px of height 1.155; the facing x, y, z; the lowest height a light needs to reach
+  it, in px, -1000 = any), patch 0 unused; +28 the light of its own lights on each patch, a row of
+  bytes for each light, 255 = 1.5 x full; +32 its lights; +36 half its side in tiles (float); +40 0;
+  +44 frames of `glow`, 8 a second; +48 number of lights (0 to 4); +52, +56 the ground's middle in
+  the picture (px); +60 the picture's width; +64, +112, +160 its layouts.
+- A light (32 bytes): 0, 0, strength x 256, its radius on the ground (0 = none), its strength there
+  x 256, how much it flickers x 256, its place from the building's middle in tiles (two floats). The
+  upper halves of the 4th, 5th and 6th are for the people in or on the building, who take its light
+  too: how far it reaches (22.627 a tile), its height over the ground (px), its brightness x 256
+  (reach 0: they take none).
+- A layout (48 bytes), for the normal view and for the zoomed-out one with the picture's top on an
+  even and on an odd row (that view skips every second row and column of each piece): rows; runs of
+  eight pixels; the rows (words first run's column / 8, runs; dword the first run's number); the runs'
+  colours (5-5-5, 0x8000 = nothing; 16 bytes of 0 before them); their patches (words); 64 sample
+  pixels (words x, y, colour 5-5-5, 5-6-5); glowing pixels; those (as the samples); their colours for
+  each frame (5-6-5 x 65536 + 5-5-5, bit 15 = half over what is there, all ones = nothing). A glowing
+  pixel with bit 15 of its y set hangs free (a chandelier): people behind it do not hide it. The sample
+  pixels must not lie where an animation always covers the building.
+
+**Small pictures with a height map** (`night.sprites`): crenellations, rocks, trees, bushes, goods and
+crops. Each of their pixels has a facing and a height, so a light behind them leaves their front dark.
+Cliffs and walls need no file: the module takes their heights from the map, and light from the ground
+fades out toward ground that lies much higher (and the other way round), so a man at the foot of a
+cliff or wall does not light its top or what stands there. A light on raised ground also lights the walls
+and other upright things on lower ground beside it (up to 4 ground heights for each light). A church counts as occupied while its priest
+says mass (unit type 33 in state 2).
+- Header (32 bytes): `MWSP`, 1 (the version), the number of records, the file's size.
+- A record (24 bytes, words unless noted): the .gm1's number; the picture in it from 0; bits: 1 = a
+  tile's tall piece, 2 = a tile's diamond, 4 = a piece of a wall; width; height; the lowest height;
+  the places of its rows and of its pixels (dwords); 4 bytes free.
+- A row (4 bytes): its first step of 8 columns, how many steps, where they start in its pixels / 8 (word).
+- A pixel: 0 = nothing, 1 = flat at the height it stands on, else ((height - lowest) / 4 + 1) x 4 + facing
+  (0 round, 1 lower left, 2 lower right, 3 the view).
+
+- The last seven fields choose between two ways of the same system; each defaults to the first
   value, so a weather that sets none of them is drawn and timed as Map Weather 1.0.0 drew it.
   `draw = "screen"`, `blend = "dither"`, `timing = "game"`, `pause = "wait"`, `windTurn =
   "round"` and `newGame = "fresh"` give the weather of Map Weather 1.0.1 to 1.0.3. Every other
@@ -395,10 +604,21 @@ panel (WARNING).
 | `speed` | a read of the single-player game speed (0x43416C, 0x4343AC) | Read, with Time Provider: the single-player game speed (+9). |
 | `layers` | the terrain layer reads in a tile loop (0x4B5AD6, 0x4B5C46) | Read, for a sheet with `terrain`: the tiles' logic flags (+3); with `dunes` also the second logic layer 0x4EE80 after them (a byte per tile, 0x40 = dunes; OpenSHC's TileMapState LogicLayer +0x165160, Logic2Layer +0x1B3FE0, the same in both exes). |
 | `lift` | `renderMap`'s raise of a tile by its height (0x4E9AC8, 0x4E9E58) | Read, for `terrain`: the tiles' heights (+10) and the lift per height (+17). |
-| `menuMouse` | `handleMenuElementsCallbacks` (0x4F4330, 0x4F46C0) | Read, for the editor's test panel: the mouse (+0x1A, behind `B9` at +0x19; +0x10, +0x14 its x, y, +0x34 a left click). |
+| `minimap` | `drawMinimap`, after the map picture is copied (0x4B6B6C, 0x4B6CDC) | Patched, for the night: the 7-byte `cmp byte [Alt + R], 0` at +44 becomes a jump to code that darkens the picture just copied, then does the test. |
+| `matchScreen` | A test of the screen shown (VAN 0x46BB80) | Read, for the night button: the screen's number (+2; 0xE and 0x10 are a match's). |
+| `menuMouse` | `handleMenuElementsCallbacks` (0x4F4330, 0x4F46C0) | Read, for the editor's test panel and the night button: the mouse (+0x1A, behind `B9` at +0x19; +0x10, +0x14 its x, y, +0x34 a left click). |
 | `orientation` | head of the view orientation's tile walk (0x4E5E20, 0x4E61B0) | Read: the view's orientation (+1), for `terrain` and to move sheets and smoke with a turn of the map. |
 | `wind` | `updateWind` (0x4F3730, 0x4F3AC0) | Read, for a state with `trees`: the 40 wind strengths (+0x43), written while `trees` is above 0. |
 | `fires` | `recountActiveFires` (0x401620 in both) | Read, for `smoke` and the `fires` signal: the fire counter (+11); 0x10 before it the entities' highest + 1 (+4) and from +0x14 the entities (0xE8 bytes: +0x28 state, 2 = active, +0x2A type, 9 = fire, +0x4C tile). |
+| `units` | the unit loop's bound (`cmp edx, [UnitsState]`) | Read, for the night: UnitsState (+6): +0 the units' highest + 1, units from +0x614 (0x490 bytes). |
+| `unitMax` | the unit array's length (2500 / 10000) | Read, for the night (+2). |
+| `entityPicture` | renderMap's three calls that draw a flag, smoke, a stone or an arrow (+0x19, +0x2F, +0x42) | Patched for the night: each call through a wrapper that marks what it changed; the routine called before (another module's too) stays the one called. So are the calls that draw the small flags (gm 0xBD) on buildings. |
+| `blit` | the game's TGX picture routine (0x44D3D0 / 0x44D600) | Read: the zoomed-out view's flag (+0x27). Patched for the night: at +0x1A (after the bytes Map PNG looks for) a jump that tags what it draws on the map. |
+| `bldArray` | a read of a building's type (`movsx ecx, word [ecx+array+0xD2]`) | Read, for the night (+3, - 0xD2): buildings, 0x32C bytes each, 2000. |
+| `bidmap` | The building on each tile (+4, a word a tile) | Read, for the night: renderMap draws a building as one piece per tile, each faced by its whole building. |
+| `tilecall` | renderMap's call of the picture routine for a tile's piece (+5 its return address; the tile in its ebp) | Compared, for the night. |
+| `liveh` | The tiles' live heights (+9, walls on them included; +2 the base heights) | Read, for the night: its rays stop at walls, and a unit on a wall stands that high. |
+| `flat` | renderMap's test of the two flattened-view flags | Read, for the night (+2, +10): in the flattened view lights sit at the ground's height 8, where the game draws everything then. |
 | `entityMax` | the entity slot search (0x4082A0, 0x4082B0) | Read, for `smoke`: the entity array's length (+12: 3000, 6000 in Extreme). |
 | `buildings` | `UpdateTunneler` (0x54E6C0, 0x54EAE0) | Read, for `smoke`: the building on each tile (+0x8E7, a word per tile, behind `0F B7 0C 45` at +0x8E3); when Improved Tunnelers has patched that spot, 0x9D850 after the logic layer of `layers` (OpenSHC's TileMapState: BuildingLayer +0x2029B0, LogicLayer +0x165160, the same in both exes); without either burning buildings smoke like other fires (WARNING). |
 | `soundManager` | a call of the game's ambient sound (0x44A0F0, 0x44A320) | Read, for `sounds`: the sound manager (+3; +4 its Miles digital driver, +8 sound on). |
@@ -420,3 +640,11 @@ panel (WARNING).
   patches `tick` and follows the game speed setting instead, without a multiplayer game's
   catch-up. Its other sites lie outside Time Provider's, and the bytes `tick` patches lie after
   the ones Time Provider reads there.
+- Improved Tunnelers puts its red mark in place of renderMap's call for a tile's top and makes that call
+  itself; the night then takes the call in its code. Interface and Visual Fixes' tower doors go through
+  the call for a side under a building; the night's own code calls that one. Its fallen trees change six bytes of
+  the tree code, which the night's search leaves open. All three may load before Map Weather.
+- Building Overlays (1.1.17 or later) draws goods and overlays again in strips of its own. The two share
+  32 bytes (`modules["building-overlays"]:getGoodsMark()`): it notes there which goods pile or building
+  the strip it draws belongs to, and calls the night's code around strips drawn in a pack's colours, so
+  mill sails and goods are lit as what they are. With an older version they are lit as the ground.

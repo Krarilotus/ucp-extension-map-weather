@@ -1,1 +1,23 @@
 tags.graphics: Grafik
+lens_drops: 'Lenste su damlaları (deneysel)'
+lens_drops_tooltip: 'Hava durumu içeren etkin bir doku paketi gerekir. Yağmur, bir kamera lensindeymiş gibi ekrandan süzülen damlalar bırakır. Deneysel.'
+qol: Kullanım kolaylığı
+cat_display_camera: Görüntü ve kamera
+night: 'Gece (deneysel)'
+night_tooltip: 'Hava durumu içeren etkin bir doku paketi gerekir. Haritayı maviye doğru karartır. Yalnızca birimlerin (meşaleler), ateşlerin, mangalların ve yanan okların çevresi sıcak bir ışıkla aydınlık kalır. Doku paketinde varsa kuşlar yerine cırcır böcekleri duyulur. Deneysel; oyunun yeniden başlatılması gerekir.'
+night_button: 'Maçta gece düğmesi'
+night_button_tooltip: 'Hava durumu içeren etkin bir doku paketi gerekir. Maçın sağ üst köşesinde, üzerinde ay veya güneş bulunan küçük bir düğme. Tıklamak geceyi yalnızca bu maç için açar veya kapatır; her yeni maç burada “Gece” nasıl ayarlıysa öyle başlar. Kayıtlar seçimi korur. Çok oyunculuda bile yalnızca siz görürsünüz. Oyunun yeniden başlatılması gerekir.'
+night_cycle: 'Geceler gelip geçer'
+night_cycle_tooltip: 'Açık: çoğunlukla gündüz, ara sıra kısa bir gece. Yavaşça çöker ve aydınlanır; bir düşman ordusu size doğru gelirken 3 dakikaya kadar bekler. Oyun sabah başlar. Kapalı: her zaman gece. “Gece” ayarının açık olması ve oyunun yeniden başlatılması gerekir.'
+night_every: 'Bir geceden sonrakine dakika'
+night_every_tooltip: 'Normal oyun hızında (50) gündüz ve gece toplamı. Daha hızlı oyunlarda gece daha erken gelir, en fazla 2,5 kat hızlı. Gündüz her zaman en az gece kadar sürer.'
+night_length: 'Bir gecenin süresi (dakika)'
+night_length_tooltip: 'Normal oyun hızında (50) ne kadar süre tamamen karanlık kalacağı. Alacakaranlık ve şafak bunun üzerine, gündüzden alınarak eklenir.'
+night_transition: 'Alacakaranlık ve şafak süresi (%)'
+night_transition_tooltip: '100: alacakaranlık gündüzün son üçte birinin tamamını, şafak ise ilk üçte birinin tamamını kaplar. 50: her biri üçte birin yarısı. 0: gündüz ve gece anında değişir. Gündüz, iki gece arasındaki süredir.'
+night_strength: 'Gecenin karanlık derecesi (%)'
+night_strength_tooltip: '100 doku paketinin tam görünümüdür; daha düşük değerler haritayı daha okunaklı tutar.'
+night_minimap: 'Gece mini haritayı karart (%)'
+night_minimap_tooltip: 'Mini haritadaki harita geceyle aynı hızda biraz daha karanlık ve mavimsi olur. Birlik noktaları parlak kalır. 0 mini haritayı olduğu gibi bırakır.'
+night_torches: 'Bu kadar kişiye bir meşale'
+night_torches_tooltip: 'Bu sayıdaki asker ve işçiden biri gece meşale taşır ve her küçük grupta en az bir meşale bulunur. 1: herkes. Daha az meşale bilgisayarı da rahatlatır. Köleler, ateş atıcılar, yanan kişiler ve mürettebatlı kuşatma makineleri her zaman ışık verir; süvariler asla.'
